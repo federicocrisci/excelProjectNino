@@ -423,13 +423,19 @@
           dest.setAttribute('s', style);
           child(dest, 'f')?.remove();
           rowOut.appendChild(dest);
-        } else if (any) {
-          add(rowOut, 'c', {r: ref, s: style});
+        } else if (any || index === 0) {
+          add(rowOut, 'c', {r: ref, s: any ? style : 0});
         }
         count += columns.length;
-        if (cell || any) rowExpected.set(outputCol, multi || !cell ? rawValue(rowOut.lastElementChild) : rawValue(cell));
+        if (cell || any || index === 0) rowExpected.set(outputCol, multi || !cell ? rawValue(rowOut.lastElementChild) : rawValue(cell));
       }
       rowOut.setAttribute('ht', Math.min(409, height));
+    }
+    if (!data.has(dimensions.rows)) {
+      const last = dimensions.rows + 1;
+      const row = add(sheetData, 'row', {r: last});
+      const cell = add(row, 'c', {r: address(1, last)});
+      expected.set(last, new Map([[1, rawValue(cell)]]));
     }
     const bytes = write(doc);
     verify(parse(bytes, 'CANVAS').documentElement, dimensions, expected);
