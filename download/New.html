@@ -535,11 +535,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  const ORDER = [18, 3, 7, 5, 6, 15, 16, 17, 1, 2, 4, 8, 9, 10, 11, 12, 13, 14];
-  // New Grieco uses compact columns. Monetary columns stay wide for source precision.
-  const WIDTHS = [16, 6.5703125, 47.7109375, 4.7109375, 5, 18, 18, 9.28515625, 56, 9, 54, 24, 24, 32, 24, 24, 35, 29];
+  // A–M follow New Grieco. Null marks positions with no equivalent in the source.
+  const ORDER = [4, 18, 3, null, 5, 7, null, 15, null, null, null, 6, null, 16, 17, 1, 2, 8, 9, 10, 11, 12, 13, 14];
+  const SOURCE_COLS = 18;
+  const EXTRA_COLS = ORDER.length - SOURCE_COLS;
+  const REFERENCE_COLS = 13;
+  const WIDTHS = [2.7109375, 16, 6.5703125, 4.28515625, 4.7109375, 47.7109375, 10.7109375,
+    9.28515625, 9.28515625, 9.28515625, 5, 5, 9.28515625, 18, 10, 56, 9, 24, 24, 40, 35, 24, 35, 29];
   const ROW_HEIGHT = 12.75;
-  const PRIMARY_COLUMNS = ORDER.slice(0, 8);
   const LIMIT = 30 * 1024 * 1024;
   const XML_LIMIT = 128 * 1024 * 1024;
   const decoder = new TextDecoder();
@@ -689,6 +692,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       discount: font('003366', 10, true),
       price: font('0066CC', 10, true),
       marker: font('FF0000', 9, true),
+      variance: font('008000', 9, true),
       heading: font('FF0000', 13, true),
       giftsBody: font('203046', 10, false),
       giftsHeader: font('FFFFFF', 10, true)
@@ -716,10 +720,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const looks = {
       description: {font: 'text', border: description, align: 'left'},
       promotion: {font: 'code', border: description, align: 'left'},
-      units: {font: 'code', border: yellowEdges, fill: yellow, align: 'center'},
+      entry: {font: 'code', border: yellowEdges, fill: yellow, align: 'center'},
       heading: {border: section, fill: white, align: 'left'},
       section: {font: 'text', border: section, fill: white},
       marker: {fill: white, align: 'right'},
+      total: {font: 'text', fill: white},
       text: {align: 'left'},
       giftsHeader: {border: giftsGrid, fill: giftsBlue, align: 'general'},
       giftsBody: {border: giftsGrid, align: 'general'}
@@ -786,14 +791,21 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   const COLUMN_STYLES = {
-    2: 'marker', 3: 'code', 5: 'units', 6: 'quantity', 7: 'description',
+    3: 'code', 4: 'heading', 5: 'quantity', 6: 'quantity', 7: 'description',
     15: 'price', 16: 'discount', 17: 'discount', 18: 'ean'
   };
+  const EMPTY_STYLES = {4: 'entry', 7: 'marker', 9: 'discount', 10: 'variance', 11: 'quantity', 13: 'total'};
 
-  function kindFor(column, heading, promotion) {
-    if (heading) return [1, 4, 10].includes(column) ? 'heading' : 'section';
+  function kindFor(column, outputCol, heading, promotion) {
+    if (heading && column === 10) return 'heading';
+    if (heading && outputCol <= REFERENCE_COLS && outputCol !== 1) return 'section';
+    if (column === null) return EMPTY_STYLES[outputCol];
     if (promotion && [7, 10].includes(column)) return 'promotion';
     return COLUMN_STYLES[column] ?? 'text';
+  }
+
+  function sourceColumn(outputCol) {
+    return outputCol <= ORDER.length ? ORDER[outputCol - 1] : outputCol - EXTRA_COLS;
   }
 
   function rawValue(cell) {
@@ -805,7 +817,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const outputDims = bounds(dest);
     const outputRows = inputCells(dest, outputDims);
     if (outputRows.size !== sourceRows.size || outputDims.rows !== dimensions.rows ||
-        outputDims.cols !== Math.max(dimensions.cols, ORDER.length)) {
+        outputDims.cols !== dimensions.cols + EXTRA_COLS) {
       throw new Error('Controllo di integrità: è cambiata l’area del Canvas.');
     }
     let count = 0;
@@ -813,13 +825,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       const output = outputRows.get(rowNumber);
       if (!output) throw new Error('Controllo di integrità: riga ' + rowNumber + '.');
       for (const [column, moved] of output) {
-        const originalColumn = ORDER[column - 1] ?? column;
+        const originalColumn = sourceColumn(column);
         if (!cells.has(originalColumn) && (moved.children.length || moved.hasAttribute('t'))) {
           throw new Error('Controllo di integrità: valore aggiunto in ' + address(column, rowNumber) + '.');
         }
       }
       for (const [column, source] of cells) {
-        const moved = output.get(columns[column] ?? column);
+        const moved = output.get(columns[column] ?? column + EXTRA_COLS);
         if (!moved || rawValue(source) !== rawValue(moved)) {
           throw new Error('Controllo di integrità: cella ' + address(column, rowNumber) + '.');
         }
@@ -838,22 +850,28 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function makeCanvas(source, data, dimensions, values, styles, anomalies) {
     const doc = document.implementation.createDocument(NS, 'worksheet');
     const sheet = doc.documentElement;
-    add(sheet, 'dimension', {ref: 'A1:' + address(Math.max(dimensions.cols, ORDER.length), dimensions.rows)});
+    add(sheet, 'dimension', {ref: 'A1:' + address(dimensions.cols + EXTRA_COLS, dimensions.rows)});
     const format = add(sheet, 'sheetFormatPr', {defaultRowHeight: ROW_HEIGHT});
     if (child(source, 'sheetFormatPr')?.hasAttribute('defaultColWidth')) {
       format.setAttribute('defaultColWidth', child(source, 'sheetFormatPr').getAttribute('defaultColWidth'));
     }
     const sheetData = add(sheet, 'sheetData');
     view(sheet);
-    const widths = [...WIDTHS, ...Array(Math.max(0, dimensions.cols - WIDTHS.length)).fill(24)];
+    const widths = [...WIDTHS, ...Array(dimensions.cols - SOURCE_COLS).fill(24)];
     for (const row of values) {
       if (!row) continue;
       const code = row[2];
-      if (code != null) widths[1] = Math.max(widths[1], Math.min(24, String(code).length + 0.5));
+      if (code != null) widths[2] = Math.max(widths[2], Math.min(24, String(code).length + 0.5));
+      const price = row[14];
+      if (typeof price === 'number' && Number.isFinite(price)) {
+        widths[7] = Math.max(widths[7], String(Number(price.toPrecision(15))).length + 1);
+      }
     }
     setColumns(sheet, widths);
     const columns = [];
-    ORDER.forEach((column, i) => { columns[column] = i + 1; });
+    ORDER.forEach((column, i) => {
+      if (column !== null) columns[column] = i + 1;
+    });
 
     let count = 0;
     for (const [rowNumber, cells] of data) {
@@ -863,16 +881,16 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       const promotion = /^\s*(?:acquistando\b|per\s+ogni\b|in\s+omaggio\b|\+)/i.test(rowValues?.[6] ?? '');
       let height = ROW_HEIGHT;
       rowOut.setAttribute('customHeight', 1);
-      const styledCells = new Map(cells);
+      const styledCells = new Map(Array.from(cells, ([column, cell]) => [columns[column] ?? column + EXTRA_COLS, cell]));
       if (Array.from(cells.values()).some(hasValue)) {
-        for (const column of PRIMARY_COLUMNS) {
+        for (let column = 1; column <= REFERENCE_COLS; column++) {
           if (!styledCells.has(column)) styledCells.set(column, null);
         }
       }
-      const ordered = Array.from(styledCells).sort(([a], [b]) => (columns[a] ?? a) - (columns[b] ?? b));
-      for (const [column, cell] of ordered) {
-        const outputCol = columns[column] ?? column;
-        const kind = kindFor(column, heading, promotion);
+      const ordered = Array.from(styledCells).sort(([a], [b]) => a - b);
+      for (const [outputCol, cell] of ordered) {
+        const column = sourceColumn(outputCol);
+        const kind = kindFor(column, outputCol, heading, promotion);
         if (!cell) {
           add(rowOut, 'c', {r: address(outputCol, rowNumber), s: styles(kind)});
           continue;
@@ -896,7 +914,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           throw new Error('La cella ' + originalRef + ' usa un tipo di dato Excel avanzato non supportato.');
         }
         const dest = doc.importNode(cell, true);
-        const lines = wrappedLines(rowValues?.[column - 1], widths[outputCol - 1]);
+        // Section titles flow into the empty cells to the right, as in New Grieco.
+        const lines = outputCol === 1 && heading ? 1 : wrappedLines(rowValues?.[column - 1], widths[outputCol - 1]);
         const wrap = lines > 1;
         if (wrap) height = Math.max(height, (heading ? 18 : 14) * lines + 3);
         dest.setAttribute('r', address(outputCol, rowNumber));
@@ -1004,7 +1023,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const source = openSource(bytes);
     const dimensions = bounds(source.sheet);
     const data = inputCells(source.sheet, dimensions);
-    if (dimensions.cols < ORDER.length || dimensions.cols > 16384 || dimensions.rows > 1048576) {
+    if (dimensions.cols < SOURCE_COLS || dimensions.cols + EXTRA_COLS > 16384 || dimensions.rows > 1048576) {
       throw new Error('L’area usata non corrisponde al formato Canvas con colonne A–R.');
     }
     if (!data.size) throw new Error('Il Canvas originale è vuoto.');

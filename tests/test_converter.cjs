@@ -11,7 +11,8 @@ const { chromium } = require('playwright');
 const XLSX = require('../vendor/xlsx.full.min.js');
 
 const ROOT = path.resolve(__dirname, '..');
-const ORDER = [18, 3, 7, 5, 6, 15, 16, 17, 1, 2, 4, 8, 9, 10, 11, 12, 13, 14];
+const ORDER = [4, 18, 3, null, 5, 7, null, 15, null, null, null, 6, null, 16, 17, 1, 2, 8, 9, 10, 11, 12, 13, 14];
+const EXTRA_COLUMNS = ORDER.length - 18;
 const SHEET_OPTIONS = { type: 'array', cellFormula: true, cellNF: true, sheetStubs: true };
 const SHEET_SCRIPTS = ['vendor/fflate.js', 'vendor/xlsx.full.min.js', 'gifts.js', 'converter.js'];
 const FIRST_SHEET = book => book.Sheets[book.SheetNames[0]];
@@ -50,14 +51,19 @@ function compareCanvas(original, result) {
   const outgoing = workbook.Sheets.CANVAS;
   const sourceRange = XLSX.utils.decode_range(incoming['!ref']);
   const outputRange = XLSX.utils.decode_range(outgoing['!ref']);
-  assert.deepEqual(outputRange.e, sourceRange.e, 'same final row and column');
+  assert.equal(outputRange.e.r, sourceRange.e.r, 'same final row');
+  assert.equal(outputRange.e.c, sourceRange.e.c + EXTRA_COLUMNS, 'source columns plus empty layout slots');
   let populated = 0;
   // Include all positions, even cells that are absent, empty rows and styled trailing blanks.
   for (let row = 0; row <= sourceRange.e.r; row++) {
-    for (let col = 0; col <= sourceRange.e.c; col++) {
-      const originalCol = col < ORDER.length ? ORDER[col] - 1 : col;
-      const inputAddress = XLSX.utils.encode_cell({ r: row, c: originalCol });
+    for (let col = 0; col <= outputRange.e.c; col++) {
+      const originalCol = col < ORDER.length ? ORDER[col] : col + 1 - EXTRA_COLUMNS;
       const outputAddress = XLSX.utils.encode_cell({ r: row, c: col });
+      if (originalCol === null) {
+        assert.equal(typedValue(outgoing[outputAddress]), null, `${outputAddress} is an empty layout slot`);
+        continue;
+      }
+      const inputAddress = XLSX.utils.encode_cell({ r: row, c: originalCol - 1 });
       const expected = typedValue(incoming[inputAddress]);
       assert.deepEqual(typedValue(outgoing[outputAddress]), expected, `${inputAddress} → ${outputAddress}`);
       if (expected !== null) populated++;
@@ -117,19 +123,19 @@ async function main() {
     const future = createFixture();
     const newResult = await convert(page, future);
     const synthetic = compareCanvas(future, newResult.bytes);
-    assert.equal(synthetic.outgoing.A3.v, '0002789012345');
-    assert.equal(synthetic.outgoing.B3.v, '000321');
-    assert.equal(synthetic.outgoing.B4.v, '000321', 'duplicate retained in position');
-    assert.equal(synthetic.outgoing.A7.w, '0000000012345', 'numeric EAN retains original zero-padding');
-    assert.equal(synthetic.outgoing.F3.v, 0.123456789012345);
-    assert.equal(synthetic.outgoing.F3.w, '0.123456789012345', 'price mask shows all source precision');
-    assert.equal(synthetic.outgoing.G3.v, 0.019876543210987);
-    assert.equal(synthetic.outgoing.G3.w, '1.9876543210987%', 'discount mask shows all source precision');
-    assert.equal(synthetic.outgoing.H3.v, 22);
-    assert.equal(synthetic.outgoing.L3.v, '=1+2');
-    assert.equal(synthetic.outgoing.L3.f, undefined, 'formula-looking text stays text');
-    assert.equal(synthetic.outgoing.T3.v, 'colonna aggiuntiva');
-    assert.equal(synthetic.outgoing.C8.t, 'e');
+    assert.equal(synthetic.outgoing.B3.v, '0002789012345');
+    assert.equal(synthetic.outgoing.C3.v, '000321');
+    assert.equal(synthetic.outgoing.C4.v, '000321', 'duplicate retained in position');
+    assert.equal(synthetic.outgoing.B7.w, '0000000012345', 'numeric EAN retains original zero-padding');
+    assert.equal(synthetic.outgoing.H3.v, 0.123456789012345);
+    assert.equal(synthetic.outgoing.H3.w, '0.123456789012345', 'price mask shows all source precision');
+    assert.equal(synthetic.outgoing.N3.v, 0.019876543210987);
+    assert.equal(synthetic.outgoing.N3.w, '1.9876543210987%', 'discount mask shows all source precision');
+    assert.equal(synthetic.outgoing.O3.v, 22);
+    assert.equal(synthetic.outgoing.R3.v, '=1+2');
+    assert.equal(synthetic.outgoing.R3.f, undefined, 'formula-looking text stays text');
+    assert.equal(synthetic.outgoing.Z3.v, 'colonna aggiuntiva');
+    assert.equal(synthetic.outgoing.F8.t, 'e');
     assert.ok(newResult.anomalies.some(entry => /G8|riga 8/i.test(entry)), 'original Excel error is reported separately');
     console.log(`PASS Canvas futuro: ${synthetic.coordinates} celle, tipi, precisione, duplicati, colonne extra ed errore Excel.`);
 
@@ -145,8 +151,8 @@ async function main() {
     const cachedFormula = createFixture({ t: 'n', v: 42, f: '40+2' });
     const cachedResult = await convert(page, cachedFormula);
     const cached = compareCanvas(cachedFormula, cachedResult.bytes);
-    assert.equal(cached.outgoing.F7.v, 42);
-    assert.equal(cached.outgoing.F7.f, undefined);
+    assert.equal(cached.outgoing.H7.v, 42);
+    assert.equal(cached.outgoing.H7.f, undefined);
     assert.ok(cachedResult.anomalies.some(entry => /O7.*formula/i.test(entry)));
     await assert.rejects(() => convert(page, createFixture({ t: 'n', f: '40+2' })), /formula.*risultato salvato/i);
     console.log('PASS Formule: risultato salvato conservato e segnalato; senza risultato conversione bloccata.');
@@ -165,15 +171,16 @@ async function main() {
         const { outgoing, workbook, populated, coordinates } = comparison;
         assert.equal(coordinates, 123444);
         assert.equal(populated, 62561);
-        assert.equal(outgoing.B145.v, 26327);
-        assert.equal(outgoing.B146.v, 26327);
-        assert.equal(outgoing.M501.v, 12);
-        assert.equal(outgoing.N501.v, 'DENT. SENSODYNE 80+20ML FRESH CLEAN');
-        assert.equal(outgoing.C3748.v, 'ACQUISTANDO 20 CT TRA');
-        assert.equal(outgoing.N3781.v, 'PHON PROFESSIONALE 2200w');
-        assert.equal(outgoing.N6845.v, 'PREMI');
-        assert.equal(outgoing.G6857.v, '1,5€/CT');
-        assert.equal(outgoing['!ref'], 'A1:R6858');
+        assert.deepEqual(generated.stats, { sourceSheets: 1, sourceRows: 6858, sourceCells: 62561, giftRows: 11 });
+        assert.equal(outgoing.C145.v, 26327);
+        assert.equal(outgoing.C146.v, 26327);
+        assert.equal(outgoing.S501.v, 12);
+        assert.equal(outgoing.T501.v, 'DENT. SENSODYNE 80+20ML FRESH CLEAN');
+        assert.equal(outgoing.F3748.v, 'ACQUISTANDO 20 CT TRA');
+        assert.equal(outgoing.T3781.v, 'PHON PROFESSIONALE 2200w');
+        assert.equal(outgoing.T6845.v, 'PREMI');
+        assert.equal(outgoing.N6857.v, '1,5€/CT');
+        assert.equal(outgoing['!ref'], 'A1:X6858');
         const gifts = giftRows(workbook);
         assert.equal(gifts.length, 11);
         const elvive = gifts.find(row => row[0].startsWith('ELVIVE'));

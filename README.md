@@ -6,13 +6,20 @@ Scarica [New-Canvas-offline.zip](download/New-Canvas-offline.zip), estrailo e ap
 
 **CANVAS** mantiene i numeri di riga originali, comprese le righe vuote, e riporta tutte le colonne. Copia valori e tipi Excel direttamente dall’originale. Codici testuali, zeri iniziali, stringhe vuote e precisione dei numeri restano nel file. Prezzo, sconto e IVA rimangono separati. Anche composizioni, note e premi sono riportati nelle celle. Le segnalazioni sono consultabili e copiabili dall’interfaccia.
 
-La presentazione riprende New Grieco, con Calibri 9 per gli EAN, Calibri 10 per gli articoli, Calibri 13 rosso per i titoli, bordi neri sottilissimi e una fascia giallo pallido nella colonna D. Le righe sono alte 12,75 punti e si espandono per i testi lunghi. Le colonne dei prezzi e degli sconti hanno spazio per mostrare la precisione del Canvas originale.
+La parte A–M segue le posizioni di New Grieco, con Calibri 9 per gli EAN, Calibri 10 per gli articoli, Calibri 13 rosso per i titoli e la fascia giallo pallido in D.
 
-| Colonna in CANVAS | A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Colonna originale | R | C | G | E | F | O | P | Q | A | B | D | H | I | J | K | L | M | N |
+| Colonna CANVAS | A | B | C | D | E | F | G | H | I | J | K | L | M |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Contenuto | Titolo | EAN | Codice | Vuota | Pezzi per cartone | Descrizione | Vuota | Prezzo originale | Vuota | Vuota | Vuota | CxB | Vuota |
+| Colonna originale | D | R | C | — | E | G | — | O | — | — | — | F | — |
 
-Le colonne A–H mostrano nell’ordine EAN, codice, descrizione o nota, le due quantità, prezzo, sconto e IVA. La stessa riga può contenere valori diversi nelle sezioni promozionali e nei premi. Le colonne aggiuntive da S in poi mantengono la posizione.
+Le sei colonne riservate sono vuote. Il prezzo in H è il valore originale. Sconto e IVA sono in N e O. Le altre colonne del file madre seguono a destra, secondo questa mappa.
+
+| Colonna CANVAS | N | O | P | Q | R | S | T | U | V | W | X |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Colonna originale | P | Q | A | B | H | I | J | K | L | M | N |
+
+Le colonne di origine da S in poi proseguono in CANVAS da Y in poi, nello stesso ordine. Nelle sezioni delle promozioni e dei premi le colonne possono contenere valori diversi da quelli delle righe articolo.
 
 **OMAGGI** riporta le condizioni individuate nel foglio originale e le righe che documentano ciascun risultato. La colonna del collegamento distingue le condizioni esplicite dagli abbinamenti ricavati dalla sequenza delle righe. Le quantità e le unità mancanti restano vuote. Le informazioni dubbie sono indicate con «Da verificare».
 

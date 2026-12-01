@@ -16,7 +16,8 @@ from zipfile import ZipFile
 SHEET_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 DOC_REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
-ORDER = 'RCGEFOPQABDHIJKLMN'
+ORDER = 'DRC-EG-O---F-PQABHIJKLMN'
+EXTRA_COLUMNS = len(ORDER) - 18
 ADDRESS = re.compile(r'^([A-Z]+)([1-9][0-9]*)$')
 ESCAPE = re.compile(r'_x([0-9a-fA-F]{4})_')
 
@@ -112,18 +113,23 @@ def check(original, converted):
     outgoing, out_bounds, result = workbook_values(converted)
     if len(incoming) != 1 or outgoing != ['CANVAS', 'OMAGGI']:
         raise ValueError(f'Fogli inattesi: {incoming!r} → {outgoing!r}')
-    if in_bounds != out_bounds:
-        raise ValueError(f'Dimensioni diverse: {in_bounds} → {out_bounds}')
+    rows, cols = in_bounds
+    if out_bounds != (rows, cols + EXTRA_COLUMNS):
+        raise ValueError(f'Dimensioni inattese: {in_bounds} → {out_bounds}')
     if len(source) != len(result):
         raise ValueError(f'Numero di celle con valore diverso: {len(source)} → {len(result)}')
-    rows, cols = in_bounds
-    if any(row > rows or col > cols for row, col in (*source, *result)):
+    if (any(row > rows or col > cols for row, col in source) or
+            any(row > rows or col > out_bounds[1] for row, col in result)):
         raise ValueError('Celle con valori fuori dalle dimensioni dichiarate.')
-    order = [column_number(letter) for letter in ORDER]
-    for row, new_col in product(range(1, rows + 1), range(1, cols + 1)):
-        old_col = order[new_col - 1] if new_col <= len(order) else new_col
-        expected = source.get((row, old_col))
+    order = [None if letter == '-' else column_number(letter) for letter in ORDER]
+    for row, new_col in product(range(1, rows + 1), range(1, out_bounds[1] + 1)):
+        old_col = order[new_col - 1] if new_col <= len(order) else new_col - EXTRA_COLUMNS
         received = result.get((row, new_col))
+        if old_col is None:
+            if received is not None:
+                raise ValueError(f'{cell_name(row, new_col)}: attesa cella aggiuntiva vuota.')
+            continue
+        expected = source.get((row, old_col))
         if expected != received:
             raise ValueError(f'{cell_name(row, old_col)} → {cell_name(row, new_col)}: {expected!r} != {received!r}')
     print(f'PASS OOXML: {rows * cols:,} coordinate, {len(source):,} valori e tipi corrispondenti; numeri confrontati senza arrotondare.')
