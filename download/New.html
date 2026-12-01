@@ -738,7 +738,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       headerAvailability: {fill: white},
       headerTotal: {fill: white},
       vatPrice: {numberFormat: 2},
-      total: {font: 'text', fill: white},
+      total: {font: 'text', fill: white, numberFormat: 2},
       text: {align: 'left'},
       giftsHeader: {border: giftsGrid, fill: giftsBlue, align: 'general'},
       giftsBody: {border: giftsGrid, align: 'general'}
@@ -815,9 +815,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     return COLUMN_STYLES[outputCol - 1];
   }
 
-  function rawValue(cell) {
+  function rawValue(cell, omitFormula = false) {
     return cell.getAttribute('t') + '|' + Array.from(cell.children)
-      .filter(el => el.localName !== 'f').map(el => serializer.serializeToString(el)).join('');
+      .filter(el => !omitFormula || el.localName !== 'f').map(el => serializer.serializeToString(el)).join('');
   }
 
   function inlineText(parent, ref, style, text) {
@@ -854,6 +854,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       total + Math.max(1, Math.ceil(line.length / (width * 0.9))), 0);
   }
 
+  function isItem(row) {
+    return String(row?.[1] ?? '').trim().toUpperCase() === 'I';
+  }
+
   function project(cells, row) {
     const primary = ORDER.slice();
     if (!hasValue(cells.get(5))) {
@@ -866,7 +870,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const details = [7, ...DETAILS, ...extras]
       .filter(column => column !== primary[4] && hasValue(cells.get(column)));
     // P is a discount on item rows and can hold a note on other rows (e.g. PREMI).
-    if (String(row?.[1] ?? '').trim().toUpperCase() !== 'I' && hasValue(cells.get(16)) &&
+    if (!isItem(row) && hasValue(cells.get(16)) &&
         (row?.[15] !== '' || details.length === 0)) details.push(16);
     return primary.map((column, i) => i === 5
       ? details
@@ -915,20 +919,33 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     return remainder > denominator || (remainder === denominator && cents % 2n === 1n) ? cents + 1n : cents;
   }
 
-  function priceWithVat(row, cells) {
-    if ([15, 16, 17].some(column => cells.get(column)?.getAttribute('t') === 'e')) return null;
+  function netPriceInCents(row, cells) {
+    if ([15, 16].some(column => cells.get(column)?.getAttribute('t') === 'e')) return null;
     const price = decimalNumber(row?.[14]);
     const discount = discountRate(row?.[15]);
-    const rawVat = row?.[16];
-    const vat = decimalNumber(typeof rawVat === 'string' ? rawVat.trim().replace(/%$/, '') : rawVat);
-    if (price === null || discount === null || discount > 1 || vat === null || vat > 100) return null;
+    if (price === null || discount === null || discount > 1) return null;
     const [priceUnits, priceScale] = decimalFraction(price);
     const [discountUnits, discountScale] = decimalFraction(discount);
-    const [vatUnits, vatScale] = decimalFraction(vat);
     const netCents = roundRatio(100n * priceUnits * (discountScale - discountUnits), priceScale * discountScale);
+    return netCents <= 999999999999999n ? netCents : null;
+  }
+
+  function priceWithVat(row, cells, netCents) {
+    if (netCents === null || cells.get(17)?.getAttribute('t') === 'e') return null;
+    const rawVat = row?.[16];
+    const vat = decimalNumber(typeof rawVat === 'string' ? rawVat.trim().replace(/%$/, '') : rawVat);
+    if (vat === null || vat > 100) return null;
+    const [vatUnits, vatScale] = decimalFraction(vat);
     const grossCents = roundRatio(netCents * (100n * vatScale + vatUnits), 100n * vatScale);
     if (grossCents > 999999999999999n) return null;
     return (Number(grossCents) / 100).toFixed(2);
+  }
+
+  function orderTotalCell(row, ref, style, formula, cached = '') {
+    const dest = add(row, 'c', {r: ref, s: style, t: cached === '' ? 'str' : 'n'});
+    add(dest, 'f').textContent = formula;
+    add(dest, 'v').textContent = cached;
+    return dest;
   }
 
   function checkCell(cell, originalRef, anomalies) {
@@ -957,6 +974,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     view(sheet);
     const widths = WIDTHS.slice();
     const vatPrices = new Map();
+    const netOrderPrices = new Map();
     for (const [rowNumber, cells] of data) {
       const row = values[rowNumber - 1];
       if (!row) continue;
@@ -968,12 +986,18 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           widths[dest] = Math.max(widths[dest], String(Number(number.toPrecision(15))).length + 1);
         }
       }
-      const ivato = priceWithVat(row, cells);
+      const netCents = netPriceInCents(row, cells);
+      const ivato = priceWithVat(row, cells, netCents);
       if (ivato !== null) {
         vatPrices.set(rowNumber, ivato);
         widths[8] = Math.max(widths[8], ivato.length + 1);
       } else if (row[1] === 'I' && row[14] != null && row[14] !== '') {
         anomalies.push('Riga ' + rowNumber + ': PR. IVATO non calcolato. Verifica prezzo, sconto e aliquota nel file madre.');
+      }
+      if (netCents !== null && isItem(row) && Number.isFinite(row[4]) && row[4] > 0 &&
+          [null, 'n'].includes(cells.get(5)?.getAttribute('t'))) {
+        // H shows the original price. Order totals use the same net base as PR. IVATO.
+        netOrderPrices.set(rowNumber, (Number(netCents) / 100).toFixed(2));
       }
     }
     setColumns(sheet, widths);
@@ -986,6 +1010,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       else inlineText(header, ref, style, text);
     });
     const expected = new Map([[1, new Map(children(header, 'c').map((cell, index) => [index + 1, rawValue(cell)]))]]);
+    const orderStyle = styles('total');
+    const orderSum = netOrderPrices.size > 0 && !netOrderPrices.has(1) ? 'SUM(M3:M' + (dimensions.rows + 1) + ')' : null;
+    if (orderSum && !data.has(1)) {
+      const row = add(sheetData, 'row', {r: 2});
+      const cell = orderTotalCell(row, 'M2', orderStyle, orderSum, '0');
+      expected.set(2, new Map([[13, rawValue(cell)]]));
+    }
     let count = 0;
     for (const [rowNumber, cells] of data) {
       const rowOut = add(sheetData, 'row', {r: rowNumber + 1, customHeight: 1});
@@ -1006,6 +1037,15 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         if (outputCol === 9 && vatPrices.has(rowNumber)) {
           const dest = add(rowOut, 'c', {r: ref, s: styles('vatPrice'), t: 'n'});
           add(dest, 'v').textContent = vatPrices.get(rowNumber);
+          rowExpected.set(outputCol, rawValue(dest));
+          continue;
+        }
+        if (outputCol === 13 && (netOrderPrices.has(rowNumber) || (rowNumber === 1 && orderSum))) {
+          const outputRow = rowNumber + 1;
+          const formula = netOrderPrices.has(rowNumber)
+            ? 'IF(D' + outputRow + '="","",D' + outputRow + '*E' + outputRow + '*' + netOrderPrices.get(rowNumber) + ')'
+            : orderSum;
+          const dest = orderTotalCell(rowOut, ref, orderStyle, formula, formula === orderSum ? '0' : '');
           rowExpected.set(outputCol, rawValue(dest));
           continue;
         }
@@ -1031,7 +1071,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
           add(rowOut, 'c', {r: ref, s: any ? style : 0});
         }
         count += columns.length;
-        if (cell || any || index === 0) rowExpected.set(outputCol, multi || !cell ? rawValue(rowOut.lastElementChild) : rawValue(cell));
+        if (cell || any || index === 0) rowExpected.set(outputCol, multi || !cell ? rawValue(rowOut.lastElementChild) : rawValue(cell, true));
       }
       rowOut.setAttribute('ht', Math.min(409, height));
     }
@@ -1166,6 +1206,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       workbook.documentElement.insertBefore(views, child(workbook.documentElement, 'sheets'));
       add(views, 'workbookView', {activeTab: 0});
     }
+    const calc = child(workbook.documentElement, 'calcPr') || add(workbook.documentElement, 'calcPr', {calcId: 0});
+    calc.setAttribute('calcMode', 'auto');
+    calc.setAttribute('fullCalcOnLoad', '1');
     out['xl/workbook.xml'] = write(workbook);
     return {
       bytes: root.fflate.zipSync(out, {level: 6}),

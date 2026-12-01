@@ -108,6 +108,7 @@ function compareCanvas(original, result) {
         checkDescription(outgoing[address], description, address);
         continue;
       }
+      if (col === 12) continue; // verify_canvas.py checks every formula and its cache independently.
       if (col === 8) {
         // Every calculated value is checked independently in verify_canvas.py.
         const value = typedValue(outgoing[address]);
@@ -122,14 +123,15 @@ function compareCanvas(original, result) {
   return { workbook, outgoing, populated, projected, coordinates: (sourceRange.e.r + 1) * (sourceRange.e.c + 1) };
 }
 
-function createFixture(formula) {
+function createFixture(formula, firstRow = 'title') {
   const rows = [];
   const put = (row, cells) => {
     rows[row - 1] = Array.from({ length: 20 });
     for (const [col, value] of Object.entries(cells)) rows[row - 1][XLSX.utils.decode_col(col)] = value;
   };
   const category = 'LINEA FUTURA';
-  put(1, { A: category, D: category, M: 'NOVITÀ – solo dal Canvas' });
+  if (firstRow === 'title') put(1, { A: category, D: category, M: 'NOVITÀ – solo dal Canvas' });
+  if (firstRow === 'item') put(1, { A: category, B: 'I', C: '12345', E: 4, G: 'PRIMA RIGA ARTICOLO', O: 2, Q: 22 });
   put(2, { A: category, G: 'ACQUISTANDO 7 PZ TRA' });
   const product = {
     A: category, B: 'I', C: '000321', E: 4, F: 20,
@@ -139,7 +141,7 @@ function createFixture(formula) {
   };
   put(3, product);
   put(4, product);
-  put(5, { A: category, B: 'I', C: '000999', G: 'IN OMAGGIO 2 PZ DI', J: 'ACCESSORIO FUTURO', P: 'SM' });
+  put(5, { A: category, B: 'I', C: '000999', E: 12, G: 'IN OMAGGIO 2 PZ DI', J: 'ACCESSORIO FUTURO', P: 'SM' });
   put(6, {});
   put(7, { A: 'ALTRA LINEA', B: 'I', C: 776, E: 4, F: 20, G: 'PRODOTTO CON EAN NUMERICO', O: 2, P: 'TP', Q: 22, R: 12345 });
   put(8, {});
@@ -148,19 +150,23 @@ function createFixture(formula) {
   put(11, { E: '', G: 'Quantità impostata vuota', H: 6, I: 7 });
   put(12, { E: 9, G: 'NOTA SUI NUMERI', H: 0.123456789012345 });
   put(13, { J: 'PREMI', P: '2€/CT' });
-  put(14, { B: ' i ', G: 'SCONTO TESTUALE', O: 1.5, P: '7%', Q: 22 });
-  put(15, { B: 'I', G: 'VALORI TESTUALI', O: '1,00', P: '0,075', Q: '0' });
-  put(16, { B: 'I', G: 'IVA CON PARITA SUPERIORE', O: 1.05, P: 'TP', Q: 10 });
-  put(17, { B: 'I', G: 'IVA CON PARITA INFERIORE', O: '1.15', P: 'TP', Q: '10' });
-  put(18, { B: 'I', G: 'PREZZO NEGATIVO', O: -1, P: 0, Q: 22 });
-  put(19, { B: 'I', G: 'SCONTO NON NUMERICO', O: 1, P: 'NON VALIDO', Q: 22 });
-  put(20, { B: 'I', G: 'IVA FUORI INTERVALLO', O: 1, Q: 101 });
-  put(21, { B: 'I', G: 'SCONTO ASSENTE', O: 1.23, Q: 4 });
-  put(22, { B: 'I', G: 'PREZZO ZERO', O: 0, Q: 22 });
+  put(14, { B: ' i ', E: 4, G: 'SCONTO TESTUALE', O: 1.5, P: '7%', Q: 22 });
+  put(15, { B: 'I', E: 4, G: 'VALORI TESTUALI', O: '1,00', P: '0,075', Q: '0' });
+  put(16, { B: 'I', E: 4, G: 'IVA CON PARITA SUPERIORE', O: 1.05, P: 'TP', Q: 10 });
+  put(17, { B: 'I', E: 4, G: 'IVA CON PARITA INFERIORE', O: '1.15', P: 'TP', Q: '10' });
+  put(18, { B: 'I', E: 4, G: 'PREZZO NEGATIVO', O: -1, P: 0, Q: 22 });
+  put(19, { B: 'I', E: 4, G: 'SCONTO NON NUMERICO', O: 1, P: 'NON VALIDO', Q: 22 });
+  put(20, { B: 'I', E: 4, G: 'IVA FUORI INTERVALLO', O: 1, Q: 101 });
+  put(21, { B: 'I', E: 4, G: 'SCONTO ASSENTE', O: 1.23, Q: 4 });
+  put(22, { B: 'I', E: 4, G: 'PREZZO ZERO', O: 0, Q: 22 });
   put(23, { G: 'DETTAGLIO', P: 'NOTA IN P', T: 'COLONNA EXTRA' });
   put(24, { G: 'NESSUN SEPARATORE', P: '' });
   put(25, { P: '' });
   put(26, { P: 0 });
+  put(27, { B: 'I', E: '4', G: 'QUANTITÀ TESTUALE', O: 2, P: 'TP', Q: 22 });
+  put(28, { B: 'I', G: 'QUANTITÀ DA I', I: 4, O: 2, P: 'TP', Q: 22 });
+  put(29, { G: 'PREZZO SENZA FLAG', E: 4, O: 2, Q: 22 });
+  put(30, { B: 'I', E: 0, G: 'QUANTITÀ ZERO', O: 2, P: 'TP', Q: 22 });
   const sheet = XLSX.utils.aoa_to_sheet(rows);
   sheet.G8 = { t: 'e', v: 0x07 }; // #DIV/0!, a saved value in the input.
   sheet.O3.z = '0.00';
@@ -178,6 +184,17 @@ function createFixture(formula) {
   files[sheetPath] = fflate.strToU8(worksheet.replace(inputNumber, (_, before, after) =>
     before + '1.2345678901234501E-1' + after));
   return fflate.zipSync(files);
+}
+
+function assertLineTotal(sheet, row, net) {
+  const cell = sheet[`M${row}`];
+  assert.equal(cell?.f, `IF(D${row}="","",D${row}*E${row}*${net})`, `M${row}: quantity × units × net`);
+  assert.deepEqual(typedValue(cell), ['s', ''], `M${row}: cached empty display`);
+}
+
+function assertSum(sheet, lastRow) {
+  assert.equal(sheet.M2?.f, `SUM(M3:M${lastRow})`, 'M2 includes the last worksheet row');
+  assert.deepEqual(typedValue(sheet.M2), ['n', 0], 'M2 is initialized to zero');
 }
 
 function giftRows(workbook) {
@@ -239,6 +256,25 @@ async function main() {
     assert.equal(typedValue(synthetic.outgoing.I6), null, 'gift without source price keeps I blank');
     console.log('PASS IVATO: prezzi e sconti testuali, arrotondamento pari, zero, valori invalidi e omaggio senza prezzo.');
 
+    assertSum(synthetic.outgoing, 31);
+    assertLineTotal(synthetic.outgoing, 4, '0.12');
+    assertLineTotal(synthetic.outgoing, 8, '2.00');
+    assertLineTotal(synthetic.outgoing, 15, '1.40');
+    assertLineTotal(synthetic.outgoing, 16, '0.92');
+    assertLineTotal(synthetic.outgoing, 21, '1.00'); // Net can be valid when VAT is invalid.
+    assertLineTotal(synthetic.outgoing, 23, '0.00');
+    for (const row of [6, 9, 14, 19, 20, 28, 29, 30, 31]) {
+      assert.equal(synthetic.outgoing[`M${row}`]?.f, undefined, `M${row} has no line total`);
+      assert.equal(typedValue(synthetic.outgoing[`M${row}`]), null);
+    }
+    const firstItem = createFixture(undefined, 'item');
+    const firstItemOutput = compareCanvas(firstItem, (await convert(page, firstItem)).bytes).outgoing;
+    assertLineTotal(firstItemOutput, 2, '2.00');
+    const missingFirst = createFixture(undefined, 'missing');
+    const missingOutput = compareCanvas(missingFirst, (await convert(page, missingFirst)).bytes).outgoing;
+    assertSum(missingOutput, 31);
+    console.log('PASS TOTALE: formule con imponibile, righe idonee e somma fino all’ultima riga.');
+
     const futureGifts = giftRows(synthetic.workbook);
     assert.equal(futureGifts.length, 1);
     assert.deepEqual(futureGifts[0].slice(0, 9), [
@@ -295,6 +331,12 @@ async function main() {
         assert.equal(typedValue(outgoing.I3782), null);
         assert.equal(typedValue(outgoing.I6858), null);
         assert.equal(outgoing['!ref'], 'A1:M6859');
+        assertSum(outgoing, 6859);
+        assertLineTotal(outgoing, 3, '3.25');
+        assertLineTotal(outgoing, 2852, '1.40');
+        assert.equal(typedValue(outgoing.M3782), null);
+        assert.equal(typedValue(outgoing.M6858), null);
+        assert.equal(typedValue(outgoing.M6859), null);
         const gifts = giftRows(workbook);
         assert.equal(gifts.length, 11);
         const elvive = gifts.find(row => row[0].startsWith('ELVIVE'));

@@ -18,6 +18,11 @@ premi. Il prezzo originale è in H, il prezzo IVA inclusa è in I e l’aliquota
 è in K. Lo sconto originale serve al calcolo di I. J è il campo Varianza e
 resta vuoto. Gli omaggi senza prezzo mantengono le celle del prezzo vuote.
 
+Per calcolare l’importo dell’ordine, inserisci i cartoni ordinati in D.
+M mostra il totale netto per riga in base ai pezzi per cartone e al prezzo
+netto unitario del Canvas. Se la prima riga del Canvas è di intestazione,
+M2 mostra la somma dell’ordine.
+
 OMAGGI elenca le condizioni individuate nel Canvas, con testo originale e
 riferimenti alle righe di origine. Quando un abbinamento o un dato resta
 ambiguo, verifica il testo originale e le note del foglio OMAGGI.

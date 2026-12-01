@@ -83,7 +83,7 @@ def cell_value(cell, shared_strings):
     return cell_type, value
 
 
-def workbook_values(path):
+def workbook_values(path, include_formulas=False):
     with ZipFile(path) as workbook:
         sheets = ET.fromstring(workbook.read('xl/workbook.xml')).find(tag('sheets'))
         names = [entry.get('name') for entry in sheets]
@@ -102,14 +102,19 @@ def workbook_values(path):
         worksheet = read_rel(sheet)
         bounds = address(worksheet.find(tag('dimension')).get('ref').split(':')[-1])
         values = {}
+        formulas = {}
         for cell in worksheet.iter(tag('c')):
             value = cell_value(cell, shared_strings)
-            if value is not None:
+            formula = cell.find(tag('f')) if include_formulas else None
+            if value is not None or formula is not None:
                 coordinate = address(cell.get('r'))
+            if formula is not None:
+                formulas[coordinate] = formula.text or ''
+            if value is not None:
                 if coordinate in values:
                     raise ValueError(f'Coordinata duplicata: {cell.get("r")}')
                 values[coordinate] = value
-        return names, bounds, values
+        return (names, bounds, values, formulas) if include_formulas else (names, bounds, values)
 
 
 def price_argument(cell, strip_percent=False):
@@ -144,20 +149,50 @@ def discount_argument(cell):
     return price_argument(cell)
 
 
-def price_with_vat(price_cell, discount_cell, vat_cell):
+def net_price(price_cell, discount_cell):
     price = price_argument(price_cell)
     discount = discount_argument(discount_cell)
-    vat = price_argument(vat_cell, strip_percent=True)
-    if price is None or discount is None or discount > 1 or vat is None or vat > 100:
+    if price is None or discount is None or discount > 1:
         return None
     with localcontext() as context:
         context.prec = 15
-        price, discount, vat = +price, +discount, +vat
+        price, discount = +price, +discount
     with localcontext() as context:
         context.prec = max(50, price.adjusted() + 10)
         net = (price * (1 - discount)).quantize(CENT, rounding=ROUND_HALF_EVEN)
+    return net if net <= MAX_GROSS else None
+
+
+def price_with_vat(price_cell, discount_cell, vat_cell):
+    net = net_price(price_cell, discount_cell)
+    vat = price_argument(vat_cell, strip_percent=True)
+    if net is None or vat is None or vat > 100:
+        return None
+    with localcontext() as context:
+        context.prec = 15
+        vat = +vat
+    with localcontext() as context:
+        context.prec = 50
         gross = (net * (1 + vat / 100)).quantize(CENT, rounding=ROUND_HALF_EVEN)
     return ('number', gross) if gross <= MAX_GROSS else None
+
+
+def item_flag(flag):
+    return flag is not None and flag[0] == 'text' and flag[1].strip().upper() == 'I'
+
+
+def line_total(source, row):
+    pieces = source.get((row, 5))
+    if not item_flag(source.get((row, 2))) or pieces is None or pieces[0] != 'number':
+        return None
+    quantity = price_argument(pieces)
+    if quantity is None or quantity <= 0:
+        return None
+    net = net_price(source.get((row, 15)), source.get((row, 16)))
+    if net is None:
+        return None
+    out_row = row + 1
+    return f'IF(D{out_row}="","",D{out_row}*E{out_row}*{net:.2f})'
 
 
 def expected_row(source, row, cols):
@@ -178,8 +213,7 @@ def expected_row(source, row, cols):
     desc_cols = [column_number(letter) for letter in DESCRIPTION_COLUMNS]
     desc_cols.extend(range(19, cols + 1))
     description = [original(col) for col in desc_cols if col != quantity_column and original(col) is not None]
-    flag = original(2)
-    is_item = flag is not None and flag[0] == 'text' and flag[1].strip().upper() == 'I'
+    is_item = item_flag(original(2))
     p_value = original(16)
     has_p_note = not is_item and p_value is not None and (p_value != ('text', '') or not description)
     if has_p_note:
@@ -193,27 +227,46 @@ def expected_row(source, row, cols):
 
 def check(original, converted):
     incoming, in_bounds, source = workbook_values(original)
-    outgoing, out_bounds, result = workbook_values(converted)
+    outgoing, out_bounds, result, formulas = workbook_values(converted, include_formulas=True)
     if len(incoming) != 1 or outgoing != ['CANVAS', 'OMAGGI']:
         raise ValueError(f'Fogli inattesi: {incoming!r} → {outgoing!r}')
     rows, cols = in_bounds
     if out_bounds != (rows + 1, len(ORDER)):
         raise ValueError(f'Dimensioni inattese: {in_bounds} → {out_bounds}')
     if (any(row > rows or col > cols for row, col in source) or
-            any(row > out_bounds[0] or col > out_bounds[1] for row, col in result)):
+            any(row > out_bounds[0] or col > out_bounds[1] for row, col in (*result, *formulas))):
         raise ValueError('Celle con valori fuori dalle dimensioni dichiarate.')
     for col, header in enumerate(HEADERS, 1):
         expected = None if header is None else ('text', header)
         actual = result.get((1, col))
-        if actual != expected:
+        if actual != expected or formulas.get((1, col)) is not None:
             raise ValueError(f'Intestazione {cell_name(1, col)}: {expected!r} != {actual!r}')
+    with ZipFile(converted) as workbook:
+        calc = ET.fromstring(workbook.read('xl/workbook.xml')).find(tag('calcPr'))
+        if calc is None or calc.get('calcMode') != 'auto' or calc.get('fullCalcOnLoad') not in ('true', '1'):
+            raise ValueError('Ricalcolo automatico delle formule non impostato.')
     gross_prices = 0
+    row_totals = 0
+    overall_totals = 0
     p_notes = 0
+    line_formulas = {row: formula for row in range(1, rows + 1) if (formula := line_total(source, row)) is not None}
     for row in range(1, rows + 1):
         expected_cells, has_p_note = expected_row(source, row, cols)
         p_notes += int(has_p_note)
+        total_formula = line_formulas.get(row)
+        if total_formula is not None:
+            expected_cells[12] = 'text', ''
+            row_totals += 1
+        elif row == 1 and line_formulas:
+            total_formula = f'SUM(M3:M{rows + 1})'
+            expected_cells[12] = 'number', '0'
+            overall_totals += 1
         for col, expected in enumerate(expected_cells, 1):
             received = result.get((row + 1, col))
+            expected_formula = total_formula if col == 13 else None
+            actual_formula = formulas.get((row + 1, col))
+            if actual_formula != expected_formula:
+                raise ValueError(f'Formula {cell_name(row + 1, col)}: {expected_formula!r} != {actual_formula!r}')
             if col == 9 and received is not None and received[0] == 'number':
                 received = 'number', Decimal(received[1])
                 gross_prices += 1
@@ -225,7 +278,8 @@ def check(original, converted):
     print(
         f'PASS OOXML: {out_bounds[0] * out_bounds[1]:,} celle di output verificate dal Canvas madre '
         f'({rows:,} righe, {projected:,} valori inclusi e {len(source) - projected:,} valori omessi da A/B e P). '
-        f'{gross_prices:,} prezzi ivati verificati per calcolo; dati originali verificati senza arrotondare.'
+        f'{gross_prices:,} prezzi ivati, {row_totals:,} totali di riga e {overall_totals} totale generale verificati. '
+        'Dati originali verificati senza arrotondare.'
     )
 
 
