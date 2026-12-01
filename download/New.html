@@ -536,8 +536,8 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   // New Grieco's A–M layout, with labels for the values actually copied.
-  const ORDER = [4, 18, 3, null, 5, 7, 13, 15, null, 16, 17, 6, null];
-  const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'PR. IVATO', 'SCONTO', 'IVA', 'CxB', 'TOTALE'];
+  const ORDER = [4, 18, 3, null, 5, 7, 13, 15, null, null, 17, 6, null];
+  const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'PR. IVATO', 'Varianza', 'IVA', 'CxB', 'TOTALE'];
   const WIDTHS = [2.7109375, 16, 6.5703125, 4.28515625, 4.7109375, 47.7109375, 10.7109375,
     13, 9.28515625, 9.28515625, 6, 5, 9.28515625];
   const SOURCE_COLS = 18;
@@ -689,14 +689,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       code: font(null, 10, true),
       ean: font('808080', 9, true),
       quantity: font('003366', 10, false),
-      discount: font('003366', 10, true),
+      vatPrice: font('003366', 10, true),
+      variance: font('008000', 9, true),
       price: font('0066CC', 10, true),
       marker: font('FF0000', 9, true),
       heading: font('FF0000', 13, true),
       headerBlank: font('FF0000', 13, true, 'Aptos Narrow'),
       headerPrice: font('3366FF', 9, true),
       headerVatPrice: font(null, 9, true),
-      headerDiscount: font('008000', 9, true),
       headerVat: font('000080', 9, true),
       headerAvailability: font('003366', 9, true),
       headerTotal: font('FF0000', 9, true),
@@ -733,11 +733,11 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       headerBlank: {fill: white},
       headerPrice: {fill: white},
       headerVatPrice: {fill: white},
-      headerDiscount: {fill: white},
+      headerVariance: {font: 'variance', fill: white},
       headerVat: {fill: white},
       headerAvailability: {fill: white},
       headerTotal: {fill: white},
-      vatPrice: {font: 'discount', numberFormat: 2},
+      vatPrice: {numberFormat: 2},
       total: {font: 'text', fill: white},
       text: {align: 'left'},
       giftsHeader: {border: giftsGrid, fill: giftsBlue, align: 'general'},
@@ -805,9 +805,9 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   }
 
   const COLUMN_STYLES = ['heading', 'ean', 'code', 'entry', 'quantity', 'description',
-    'marker', 'price', 'vatPrice', 'discount', 'quantity', 'quantity', 'total'];
+    'marker', 'price', 'vatPrice', 'variance', 'quantity', 'quantity', 'total'];
   const HEADER_STYLES = ['headerBlank', 'headerBlank', 'headerBlank', 'headerBlank', 'headerBlank', 'headerBlank',
-    'headerBlank', 'headerPrice', 'headerVatPrice', 'headerDiscount', 'headerVat', 'headerAvailability', 'headerTotal'];
+    'headerBlank', 'headerPrice', 'headerVatPrice', 'headerVariance', 'headerVat', 'headerAvailability', 'headerTotal'];
 
   function kindFor(outputCol, heading, promotion) {
     if (heading && outputCol > 1 && outputCol !== 6 && outputCol !== 7) return 'section';
@@ -854,7 +854,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       total + Math.max(1, Math.ceil(line.length / (width * 0.9))), 0);
   }
 
-  function project(cells) {
+  function project(cells, row) {
     const primary = ORDER.slice();
     if (!hasValue(cells.get(5))) {
       primary[4] = [9, 8].find(column => {
@@ -862,9 +862,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         return hasValue(cell) && [null, 'n'].includes(cell.getAttribute('t'));
       }) ?? 5;
     }
-    const details = [7, ...DETAILS, ...Array.from(cells.keys()).filter(col => col > SOURCE_COLS).sort((a, b) => a - b)];
+    const extras = Array.from(cells.keys()).filter(col => col > SOURCE_COLS).sort((a, b) => a - b);
+    const details = [7, ...DETAILS, ...extras]
+      .filter(column => column !== primary[4] && hasValue(cells.get(column)));
+    // P is a discount on item rows and can hold a note on other rows (e.g. PREMI).
+    if (String(row?.[1] ?? '').trim().toUpperCase() !== 'I' && hasValue(cells.get(16)) &&
+        (row?.[15] !== '' || details.length === 0)) details.push(16);
     return primary.map((column, i) => i === 5
-      ? details.filter(detail => detail !== primary[4] && hasValue(cells.get(detail)))
+      ? details
       : hasValue(cells.get(column)) ? [column] : []);
   }
 
@@ -957,10 +962,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       if (!row) continue;
       const code = row[2];
       if (code != null) widths[2] = Math.max(widths[2], Math.min(24, String(code).length + 0.5));
-      for (const [src, dest] of [[14, 7], [15, 9], [16, 10]]) {
+      for (const [src, dest] of [[14, 7], [16, 10]]) {
         const number = row[src];
         if (typeof number === 'number' && Number.isFinite(number)) {
-          widths[dest] = Math.max(widths[dest], String(Number(number.toPrecision(15))).length + (src === 15 ? 2 : 1));
+          widths[dest] = Math.max(widths[dest], String(Number(number.toPrecision(15))).length + 1);
         }
       }
       const ivato = priceWithVat(row, cells);
@@ -987,7 +992,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       const rowValues = values[rowNumber - 1];
       const heading = !hasValue(cells.get(3)) && (hasValue(cells.get(4)) || /^\s*premi\s*$/i.test(rowValues?.[9] ?? ''));
       const promotion = /^\s*(?:acquistando\b|per\s+ogni\b|in\s+omaggio\b|\+)/i.test(rowValues?.[6] ?? '');
-      const projection = project(cells);
+      const projection = project(cells, rowValues);
       for (const [column, cell] of cells) {
         if (column > 2) checkCell(cell, address(column, rowNumber), anomalies);
       }

@@ -8,12 +8,12 @@ Scarica [New-Canvas-offline.zip](download/New-Canvas-offline.zip), estrailo e ap
 
 | Colonna CANVAS | A | B | C | D | E | F | G | H | I | J | K | L | M |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Contenuto | Titolo | EAN | Codice | Vuota | Pezzi per cartone | Descrizione e dettagli | Note e periodo | Prezzo orig. | PR. IVATO | Sconto | IVA | CxB | Totale |
-| Colonna originale | D | R | C | — | E | G e dettagli | M | O | Calcolato | P | Q | F | — |
+| Contenuto | Titolo | EAN | Codice | Vuota | Pezzi per cartone | Descrizione e dettagli | Note e periodo | Prezzo orig. | PR. IVATO | Varianza | IVA | CxB | Totale |
+| Colonna originale | D | R | C | — | E | G e dettagli | M | O | Calcolato | — | Q | F | — |
 
-H, J e K riportano i valori originali. Per I si applica al prezzo lo sconto percentuale del Canvas, se presente, e poi l’aliquota IVA della riga. Il netto intermedio e il risultato sono arrotondati al centesimo, con la metà esatta al centesimo pari. I resta vuota quando i dati non bastano, come negli omaggi privi di prezzo. La colonna IVA occupa il posto del campo CxS vuoto, mantenendo il formato A–M.
+H e K riportano il prezzo e l’aliquota originali. Per I si applica al prezzo lo sconto percentuale del file madre, se presente, e poi l’aliquota IVA della riga. Il netto intermedio e il risultato sono arrotondati al centesimo, con la metà esatta al centesimo pari. I resta vuota quando i dati non bastano, come negli omaggi privi di prezzo. Gli sconti delle righe articolo sono usati solo per il calcolo. J è il campo Varianza e resta vuoto.
 
-D e Totale sono campi vuoti. Le colonne A e B del file madre, con la categoria ripetuta e la sigla tecnica, sono escluse. Le quantità di composizione in I o H del file madre confluiscono in E quando E è vuota. I dettagli delle altre colonne, se presenti, vengono riportati in F sulla stessa riga. I testi multipli sono separati da un ritorno a capo.
+D e Totale sono campi vuoti. Le colonne A e B del file madre, con la categoria ripetuta e la sigla tecnica, sono escluse. Le quantità di composizione in I o H del file madre confluiscono in E quando E è vuota. I dettagli delle altre colonne, comprese le note e i premi nei campi di righe non articolo, vengono riportati in F sulla stessa riga. I testi multipli sono separati da un ritorno a capo.
 
 **OMAGGI** riporta le condizioni individuate nel foglio originale e le righe che documentano ciascun risultato. La colonna del collegamento distingue le condizioni esplicite dagli abbinamenti ricavati dalla sequenza delle righe. Le quantità e le unità mancanti restano vuote. Le informazioni dubbie sono indicate con «Da verificare».
 

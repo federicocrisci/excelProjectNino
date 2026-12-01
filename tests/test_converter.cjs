@@ -12,8 +12,8 @@ const XLSX = require('../vendor/xlsx.full.min.js');
 const fflate = require('../vendor/fflate.js');
 
 const ROOT = path.resolve(__dirname, '..');
-const ORDER = 'DRC-EGMO-PQF-';
-const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'PR. IVATO', 'SCONTO', 'IVA', 'CxB', 'TOTALE'];
+const ORDER = 'DRC-EGMO--QF-';
+const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'PR. IVATO', 'Varianza', 'IVA', 'CxB', 'TOTALE'];
 const SHEET_OPTIONS = { type: 'array', cellFormula: true, cellNF: true, sheetStubs: true };
 const SHEET_SCRIPTS = ['vendor/fflate.js', 'vendor/xlsx.full.min.js', 'gifts.js', 'converter.js'];
 const FIRST_SHEET = book => book.Sheets[book.SheetNames[0]];
@@ -89,13 +89,19 @@ function compareCanvas(original, result) {
       const address = XLSX.utils.encode_cell({ r: row, c: col });
       if (typedValue(incoming[address]) !== null) {
         populated++;
-        if (col >= 2) projected++; // Source columns A and B are intentionally outside the projection.
+        if (col >= 2 && col !== 15) projected++; // A/B and ordinary discounts are outside the projection.
       }
       if (col >= 18) extras.push(XLSX.utils.encode_col(col));
     }
     const fallback = typedValue(get('E')) === null ? ['I', 'H'].find(col => get(col)?.t === 'n' && typedValue(get(col)) !== null) : undefined;
     const description = [...'GHIJKLN', ...extras].filter(col => col !== fallback)
       .map(get).filter(cell => typedValue(cell) !== null);
+    const item = String(get('B')?.v ?? '').trim().toUpperCase() === 'I';
+    const note = get('P');
+    if (!item && typedValue(note) !== null && (note.v !== '' || description.length === 0)) {
+      description.push(note);
+      projected++;
+    }
     for (const [col, direct] of [...ORDER].entries()) {
       const address = XLSX.utils.encode_cell({ r: row + 1, c: col });
       if (col === 5) {
@@ -136,21 +142,25 @@ function createFixture(formula) {
   put(5, { A: category, B: 'I', C: '000999', G: 'IN OMAGGIO 2 PZ DI', J: 'ACCESSORIO FUTURO', P: 'SM' });
   put(6, {});
   put(7, { A: 'ALTRA LINEA', B: 'I', C: 776, E: 4, F: 20, G: 'PRODOTTO CON EAN NUMERICO', O: 2, P: 'TP', Q: 22, R: 12345 });
-  put(8, { P: '1,5€/CT' });
+  put(8, {});
   put(9, { H: 6, I: 7, J: 'COMPOSIZIONE CON I' });
   put(10, { H: 6, I: 'Dettaglio', J: 'COMPOSIZIONE CON H' });
   put(11, { E: '', G: 'Quantità impostata vuota', H: 6, I: 7 });
   put(12, { E: 9, G: 'NOTA SUI NUMERI', H: 0.123456789012345 });
-  put(13, { J: 'PREMI' });
-  put(14, { G: 'SCONTO TESTUALE', O: 1.5, P: '7%', Q: 22 });
-  put(15, { G: 'VALORI TESTUALI', O: '1,00', P: '0,075', Q: '0' });
-  put(16, { G: 'IVA CON PARITA SUPERIORE', O: 1.05, P: 'TP', Q: 10 });
-  put(17, { G: 'IVA CON PARITA INFERIORE', O: '1.15', P: 'TP', Q: '10' });
-  put(18, { G: 'PREZZO NEGATIVO', O: -1, P: 0, Q: 22 });
-  put(19, { G: 'SCONTO NON NUMERICO', O: 1, P: 'NON VALIDO', Q: 22 });
-  put(20, { G: 'IVA FUORI INTERVALLO', O: 1, Q: 101 });
-  put(21, { G: 'SCONTO ASSENTE', O: 1.23, Q: 4 });
-  put(22, { G: 'PREZZO ZERO', O: 0, Q: 22 });
+  put(13, { J: 'PREMI', P: '2€/CT' });
+  put(14, { B: ' i ', G: 'SCONTO TESTUALE', O: 1.5, P: '7%', Q: 22 });
+  put(15, { B: 'I', G: 'VALORI TESTUALI', O: '1,00', P: '0,075', Q: '0' });
+  put(16, { B: 'I', G: 'IVA CON PARITA SUPERIORE', O: 1.05, P: 'TP', Q: 10 });
+  put(17, { B: 'I', G: 'IVA CON PARITA INFERIORE', O: '1.15', P: 'TP', Q: '10' });
+  put(18, { B: 'I', G: 'PREZZO NEGATIVO', O: -1, P: 0, Q: 22 });
+  put(19, { B: 'I', G: 'SCONTO NON NUMERICO', O: 1, P: 'NON VALIDO', Q: 22 });
+  put(20, { B: 'I', G: 'IVA FUORI INTERVALLO', O: 1, Q: 101 });
+  put(21, { B: 'I', G: 'SCONTO ASSENTE', O: 1.23, Q: 4 });
+  put(22, { B: 'I', G: 'PREZZO ZERO', O: 0, Q: 22 });
+  put(23, { G: 'DETTAGLIO', P: 'NOTA IN P', T: 'COLONNA EXTRA' });
+  put(24, { G: 'NESSUN SEPARATORE', P: '' });
+  put(25, { P: '' });
+  put(26, { P: 0 });
   const sheet = XLSX.utils.aoa_to_sheet(rows);
   sheet.G8 = { t: 'e', v: 0x07 }; // #DIV/0!, a saved value in the input.
   sheet.O3.z = '0.00';
@@ -196,8 +206,7 @@ async function main() {
     assert.equal(synthetic.outgoing.H4.v, 0.123456789012345);
     assert.equal(synthetic.outgoing.H4.w, '0.123456789012345', 'price mask shows all source precision');
     assert.equal(synthetic.outgoing.I4.v, 0.15);
-    assert.equal(synthetic.outgoing.J4.v, 0.019876543210987);
-    assert.equal(synthetic.outgoing.J4.w, '1.9876543210987%', 'discount mask shows all source precision');
+    assert.equal(typedValue(synthetic.outgoing.J4), null, 'the source discount is absent from the output');
     assert.equal(synthetic.outgoing.K4.v, 22);
     assert.equal(synthetic.outgoing.G4.v, 'PROMO originale');
     assert.equal(synthetic.outgoing.F4.v, '  Descrizione invariata \n con spazio finale  \n=1+2\n0\n  note  \n\ncolonna aggiuntiva');
@@ -210,7 +219,13 @@ async function main() {
     assert.equal(synthetic.outgoing.E12.v, '');
     assert.equal(synthetic.outgoing.F12.v, 'Quantità impostata vuota\n6\n7');
     assert.equal(synthetic.outgoing.F13.v, 'NOTA SUI NUMERI\n1.2345678901234501E-1');
-    assert.equal(synthetic.outgoing.F14.v, 'PREMI');
+    assert.equal(synthetic.outgoing.F14.v, 'PREMI\n2€/CT');
+    assert.equal(synthetic.outgoing.F15.v, 'SCONTO TESTUALE', 'trimmed lowercase item flag hides source discount');
+    assert.equal(synthetic.outgoing.F24.v, 'DETTAGLIO\nCOLONNA EXTRA\nNOTA IN P');
+    assert.equal(synthetic.outgoing.F25.v, 'NESSUN SEPARATORE');
+    assert.deepEqual(typedValue(synthetic.outgoing.F26), ['s', '']);
+    assert.deepEqual(typedValue(synthetic.outgoing.F27), ['n', 0]);
+    assert.equal(newResult.stats.sourceCells, synthetic.projected);
     assert.ok(newResult.anomalies.some(entry => /G8|riga 8/i.test(entry)), 'original Excel error is reported separately');
     console.log(`PASS Canvas futuro: ${synthetic.coordinates} celle di origine, proiezione, precisione, accorpamento in F e fallback in E.`);
 
@@ -257,7 +272,7 @@ async function main() {
         const { outgoing, workbook, populated, projected, coordinates } = comparison;
         assert.equal(coordinates, 123444);
         assert.equal(populated, 62561);
-        assert.equal(projected, 49691);
+        assert.equal(projected, 43595);
         assert.equal(generated.stats.sourceSheets, 1);
         assert.equal(generated.stats.sourceRows, 6858);
         assert.equal(generated.stats.giftRows, 11);
@@ -268,10 +283,12 @@ async function main() {
         assert.equal(outgoing.F3749.v, 'ACQUISTANDO 20 CT TRA');
         assert.equal(outgoing.F3782.v, 'IN OMAGGIO 1 CT DI\nPHON PROFESSIONALE 2200w');
         assert.equal(outgoing.F6846.v, 'PREMI');
-        assert.equal(outgoing.J6858.v, '1,5€/CT');
+        assert.equal(outgoing.F6858.v, 'TOVAGLIOLI ROLLOBELLO MAXISCORTA X 150\n1,5€/CT');
+        assert.equal(outgoing.F6857.v, 'BOBINA ROLLOBELLO MILLEUSI 2PZ 1700\n1,5€/CT');
+        assert.equal(typedValue(outgoing.J6858), null);
         assert.deepEqual(typedValue(outgoing.H3), ['n', 3.25]);
         assert.deepEqual(typedValue(outgoing.I3), ['n', 3.96]);
-        assert.deepEqual(typedValue(outgoing.J3), ['s', 'TP']);
+        assert.equal(typedValue(outgoing.J3), null);
         assert.deepEqual(typedValue(outgoing.K3), ['n', 22]);
         assert.deepEqual(typedValue(outgoing.I2852), ['n', 1.71], 'half-cent normalized to Excel precision before rounding');
         assert.deepEqual(typedValue(outgoing.I2853), ['n', 1.09]);

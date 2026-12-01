@@ -15,8 +15,8 @@ from zipfile import ZipFile
 SHEET_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 DOC_REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
-ORDER = 'DRC-EGMO-PQF-'
-HEADERS = (None,) * 7 + ('PREZZO ORIG.', 'PR. IVATO', 'SCONTO', 'IVA', 'CxB', 'TOTALE')
+ORDER = 'DRC-EGMO--QF-'
+HEADERS = (None,) * 7 + ('PREZZO ORIG.', 'PR. IVATO', 'Varianza', 'IVA', 'CxB', 'TOTALE')
 DESCRIPTION_COLUMNS = 'GHIJKLN'
 ADDRESS = re.compile(r'^([A-Z]+)([1-9][0-9]*)$')
 ESCAPE = re.compile(r'_x([0-9a-fA-F]{4})_')
@@ -165,7 +165,7 @@ def expected_row(source, row, cols):
         return source.get((row, col))
 
     main = [None if letter == '-' else original(column_number(letter)) for letter in ORDER]
-    main[8] = price_with_vat(main[7], main[9], main[10])
+    main[8] = price_with_vat(main[7], original(16), main[10])
     quantity_column = None
     if main[4] is None:
         for column in (9, 8):  # Prefer I, then H, when E lacks a stored value.
@@ -178,11 +178,17 @@ def expected_row(source, row, cols):
     desc_cols = [column_number(letter) for letter in DESCRIPTION_COLUMNS]
     desc_cols.extend(range(19, cols + 1))
     description = [original(col) for col in desc_cols if col != quantity_column and original(col) is not None]
+    flag = original(2)
+    is_item = flag is not None and flag[0] == 'text' and flag[1].strip().upper() == 'I'
+    p_value = original(16)
+    has_p_note = not is_item and p_value is not None and (p_value != ('text', '') or not description)
+    if has_p_note:
+        description.append(p_value)
     if len(description) == 1:
         main[5] = description[0]
     elif description:
         main[5] = 'text', '\n'.join(str(int(value)) if kind == 'boolean' else value for kind, value in description)
-    return main
+    return main, has_p_note
 
 
 def check(original, converted):
@@ -202,8 +208,11 @@ def check(original, converted):
         if actual != expected:
             raise ValueError(f'Intestazione {cell_name(1, col)}: {expected!r} != {actual!r}')
     gross_prices = 0
+    p_notes = 0
     for row in range(1, rows + 1):
-        for col, expected in enumerate(expected_row(source, row, cols), 1):
+        expected_cells, has_p_note = expected_row(source, row, cols)
+        p_notes += int(has_p_note)
+        for col, expected in enumerate(expected_cells, 1):
             received = result.get((row + 1, col))
             if col == 9 and received is not None and received[0] == 'number':
                 received = 'number', Decimal(received[1])
@@ -212,10 +221,10 @@ def check(original, converted):
                 raise ValueError(
                     f'Riga madre {row} → {cell_name(row + 1, col)}: {expected!r} != {received!r}'
                 )
-    projected = sum(col > 2 for _, col in source)
+    projected = sum(col > 2 and col != 16 for _, col in source) + p_notes
     print(
         f'PASS OOXML: {out_bounds[0] * out_bounds[1]:,} celle di output verificate dal Canvas madre '
-        f'({rows:,} righe, {projected:,} valori inclusi e {len(source) - projected:,} valori omessi da A/B). '
+        f'({rows:,} righe, {projected:,} valori inclusi e {len(source) - projected:,} valori omessi da A/B e P). '
         f'{gross_prices:,} prezzi ivati verificati per calcolo; dati originali verificati senza arrotondare.'
     )
 
