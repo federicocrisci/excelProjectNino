@@ -6,6 +6,8 @@ Scarica [New-Canvas-offline.zip](download/New-Canvas-offline.zip), estrailo e ap
 
 **CANVAS** mantiene i numeri di riga originali, comprese le righe vuote, e riporta tutte le colonne. Copia valori e tipi Excel direttamente dall’originale. Codici testuali, zeri iniziali, stringhe vuote e precisione dei numeri restano nel file. Prezzo, sconto e IVA rimangono separati. Anche composizioni, note e premi sono riportati nelle celle. Le segnalazioni sono consultabili e copiabili dall’interfaccia.
 
+La presentazione riprende New Grieco, con Calibri 9 per gli EAN, Calibri 10 per gli articoli, Calibri 13 rosso per i titoli, bordi neri sottilissimi e una fascia giallo pallido nella colonna D. Le righe sono alte 12,75 punti e si espandono per i testi lunghi. Le colonne dei prezzi e degli sconti hanno spazio per mostrare la precisione del Canvas originale.
+
 | Colonna in CANVAS | A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Colonna originale | R | C | G | E | F | O | P | Q | A | B | D | H | I | J | K | L | M | N |

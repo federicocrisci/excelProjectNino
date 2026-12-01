@@ -5,7 +5,10 @@
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   const ORDER = [18, 3, 7, 5, 6, 15, 16, 17, 1, 2, 4, 8, 9, 10, 11, 12, 13, 14];
-  const WIDTHS = [19, 12, 50, 10, 10, 18, 18, 10, 29, 9, 29, 24, 24, 32, 24, 24, 35, 29];
+  // New Grieco uses compact columns. Monetary columns stay wide for source precision.
+  const WIDTHS = [16, 6.5703125, 47.7109375, 4.7109375, 5, 18, 18, 9.28515625, 56, 9, 54, 24, 24, 32, 24, 24, 35, 29];
+  const ROW_HEIGHT = 12.75;
+  const PRIMARY_COLUMNS = ORDER.slice(0, 8);
   const LIMIT = 30 * 1024 * 1024;
   const XML_LIMIT = 128 * 1024 * 1024;
   const decoder = new TextDecoder();
@@ -99,7 +102,7 @@
         dimensions.cols = Math.max(dimensions.cols, col);
         cells.set(col, cell);
       }
-      rows.set(rowNumber, {row, cells});
+      rows.set(rowNumber, cells);
       dimensions.rows = Math.max(dimensions.rows, rowNumber);
     }
     return rows;
@@ -133,7 +136,7 @@
       const [id, node] = append(fonts, 'font');
       if (bold) add(node, 'b');
       add(node, 'sz', {val: size});
-      add(node, 'color', {rgb: 'FF' + color});
+      add(node, 'color', color ? {rgb: 'FF' + color} : {auto: 1});
       add(node, 'name', {val: 'Calibri'});
       add(node, 'family', {val: 2});
       return id;
@@ -148,25 +151,48 @@
     }
 
     const palette = {
-      text: font('203046', 10, false),
-      code: font('003366', 10, true),
-      ean: font('626C78', 10, false),
+      text: font(null, 10, false),
+      code: font(null, 10, true),
+      ean: font('808080', 9, true),
+      quantity: font('003366', 10, false),
+      discount: font('003366', 10, true),
       price: font('0066CC', 10, true),
-      heading: font('A21D23', 13, true),
-      notes: font('243A4D', 10, true),
+      marker: font('FF0000', 9, true),
+      heading: font('FF0000', 13, true),
+      giftsBody: font('203046', 10, false),
       giftsHeader: font('FFFFFF', 10, true)
     };
-    const colors = {
-      price: fill('EAF9FC'),
-      heading: fill('FFF8CA'),
-      notes: fill('FFFCE6'),
-      giftsHeader: fill('173B5E')
-    };
-    const [border, lines] = append(borders, 'border');
-    for (const edge of ['left', 'right', 'top', 'bottom']) {
-      add(add(lines, edge, {style: 'thin'}), 'color', {rgb: 'FFD7DFE7'});
+    const white = fill('FFFFFF');
+    const yellow = fill('FFFFCC');
+    const giftsBlue = fill('173B5E');
+
+    function border(edges, color = 'FF000000') {
+      const [id, lines] = append(borders, 'border');
+      ['left', 'right', 'top', 'bottom'].forEach((edge, index) => {
+        const weight = edges[index];
+        const side = add(lines, edge, weight ? {style: weight} : {});
+        if (weight) add(side, 'color', {rgb: color});
+      });
+      add(lines, 'diagonal');
+      return id;
     }
-    add(lines, 'diagonal');
+
+    const hair = border(['hair', 'hair', 'hair', 'hair']);
+    const description = border(['hair', null, 'hair', 'hair']);
+    const yellowEdges = border(['double', 'double', 'hair', 'hair']);
+    const section = border([null, null, 'thin', 'thin']);
+    const giftsGrid = border(['thin', 'thin', 'thin', 'thin'], 'FFD7DFE7');
+    const looks = {
+      description: {font: 'text', border: description, align: 'left'},
+      promotion: {font: 'code', border: description, align: 'left'},
+      units: {font: 'code', border: yellowEdges, fill: yellow, align: 'center'},
+      heading: {border: section, fill: white, align: 'left'},
+      section: {font: 'text', border: section, fill: white},
+      marker: {fill: white, align: 'right'},
+      text: {align: 'left'},
+      giftsHeader: {border: giftsGrid, fill: giftsBlue, align: 'general'},
+      giftsBody: {border: giftsGrid, align: 'general'}
+    };
     const cache = new Map();
 
     function numberFormat(original, column, cell) {
@@ -197,11 +223,12 @@
       const numFmtId = numberFormat(Number(original.getAttribute('numFmtId') || 0), originalColumn, cell);
       const key = kind + ':' + numFmtId + ':' + wrap;
       if (!cache.has(key)) {
+        const look = looks[kind] ?? {};
         const [id, style] = append(xfs, 'xf', {
-          numFmtId, fontId: palette[kind] ?? palette.text, fillId: colors[kind] ?? 0, borderId: border, xfId: 0,
+          numFmtId, fontId: palette[look.font ?? kind], fillId: look.fill ?? 0, borderId: look.border ?? hair, xfId: 0,
           applyNumberFormat: 1, applyFont: 1, applyFill: 1, applyBorder: 1, applyAlignment: 1
         });
-        add(style, 'alignment', {vertical: 'center', wrapText: wrap ? 1 : 0});
+        add(style, 'alignment', {horizontal: look.align ?? 'center', vertical: 'center', wrapText: wrap ? 1 : 0});
         cache.set(key, id);
       }
       return cache.get(key);
@@ -227,12 +254,15 @@
     }
   }
 
-  function kindFor(column, line) {
-    if (line === 'heading' || line === 'notes') return line;
-    if (column === 18) return 'ean';
-    if (column === 3) return 'code';
-    if ([15, 16, 17].includes(column)) return 'price';
-    return 'text';
+  const COLUMN_STYLES = {
+    2: 'marker', 3: 'code', 5: 'units', 6: 'quantity', 7: 'description',
+    15: 'price', 16: 'discount', 17: 'discount', 18: 'ean'
+  };
+
+  function kindFor(column, heading, promotion) {
+    if (heading) return [1, 4, 10].includes(column) ? 'heading' : 'section';
+    if (promotion && [7, 10].includes(column)) return 'promotion';
+    return COLUMN_STYLES[column] ?? 'text';
   }
 
   function rawValue(cell) {
@@ -248,9 +278,15 @@
       throw new Error('Controllo di integrità: è cambiata l’area del Canvas.');
     }
     let count = 0;
-    for (const [rowNumber, {cells}] of sourceRows) {
-      const output = outputRows.get(rowNumber)?.cells;
-      if (!output || output.size !== cells.size) throw new Error('Controllo di integrità: riga ' + rowNumber + '.');
+    for (const [rowNumber, cells] of sourceRows) {
+      const output = outputRows.get(rowNumber);
+      if (!output) throw new Error('Controllo di integrità: riga ' + rowNumber + '.');
+      for (const [column, moved] of output) {
+        const originalColumn = ORDER[column - 1] ?? column;
+        if (!cells.has(originalColumn) && (moved.children.length || moved.hasAttribute('t'))) {
+          throw new Error('Controllo di integrità: valore aggiunto in ' + address(column, rowNumber) + '.');
+        }
+      }
       for (const [column, source] of cells) {
         const moved = output.get(columns[column] ?? column);
         if (!moved || rawValue(source) !== rawValue(moved)) {
@@ -272,27 +308,44 @@
     const doc = document.implementation.createDocument(NS, 'worksheet');
     const sheet = doc.documentElement;
     add(sheet, 'dimension', {ref: 'A1:' + address(Math.max(dimensions.cols, ORDER.length), dimensions.rows)});
-    const format = add(sheet, 'sheetFormatPr', {defaultRowHeight: 15});
+    const format = add(sheet, 'sheetFormatPr', {defaultRowHeight: ROW_HEIGHT});
     if (child(source, 'sheetFormatPr')?.hasAttribute('defaultColWidth')) {
       format.setAttribute('defaultColWidth', child(source, 'sheetFormatPr').getAttribute('defaultColWidth'));
     }
     const sheetData = add(sheet, 'sheetData');
-    view(sheet, {xSplit: 2, topLeftCell: 'C1', activePane: 'topRight', state: 'frozen'});
+    view(sheet);
     const widths = [...WIDTHS, ...Array(Math.max(0, dimensions.cols - WIDTHS.length)).fill(24)];
+    for (const row of values) {
+      if (!row) continue;
+      const code = row[2];
+      if (code != null) widths[1] = Math.max(widths[1], Math.min(24, String(code).length + 0.5));
+    }
     setColumns(sheet, widths);
     const columns = [];
     ORDER.forEach((column, i) => { columns[column] = i + 1; });
 
     let count = 0;
-    for (const [rowNumber, {row, cells}] of data) {
+    for (const [rowNumber, cells] of data) {
       const rowOut = add(sheetData, 'row', {r: rowNumber});
-      const heading = !hasValue(cells.get(3)) && (hasValue(cells.get(4)) || hasValue(cells.get(10)));
-      const note = !hasValue(cells.get(3)) && hasValue(cells.get(7));
-      const line = heading ? 'heading' : note ? 'notes' : 'body';
-      let height = Math.max(Number(row.getAttribute('ht')) || 0, heading ? 20 : note ? 25 : 15);
+      const rowValues = values[rowNumber - 1];
+      const heading = !hasValue(cells.get(3)) && (hasValue(cells.get(4)) || /^\s*premi\s*$/i.test(rowValues?.[9] ?? ''));
+      const promotion = /^\s*(?:acquistando\b|per\s+ogni\b|in\s+omaggio\b|\+)/i.test(rowValues?.[6] ?? '');
+      let height = ROW_HEIGHT;
       rowOut.setAttribute('customHeight', 1);
-      const ordered = Array.from(cells).sort(([a], [b]) => (columns[a] ?? a) - (columns[b] ?? b));
+      const styledCells = new Map(cells);
+      if (Array.from(cells.values()).some(hasValue)) {
+        for (const column of PRIMARY_COLUMNS) {
+          if (!styledCells.has(column)) styledCells.set(column, null);
+        }
+      }
+      const ordered = Array.from(styledCells).sort(([a], [b]) => (columns[a] ?? a) - (columns[b] ?? b));
       for (const [column, cell] of ordered) {
+        const outputCol = columns[column] ?? column;
+        const kind = kindFor(column, heading, promotion);
+        if (!cell) {
+          add(rowOut, 'c', {r: address(outputCol, rowNumber), s: styles(kind)});
+          continue;
+        }
         const originalRef = address(column, rowNumber);
         const type = cell.getAttribute('t');
         const formula = child(cell, 'f');
@@ -312,12 +365,11 @@
           throw new Error('La cella ' + originalRef + ' usa un tipo di dato Excel avanzato non supportato.');
         }
         const dest = doc.importNode(cell, true);
-        const outputCol = columns[column] ?? column;
-        const lines = wrappedLines(values[rowNumber - 1]?.[column - 1], widths[outputCol - 1]);
+        const lines = wrappedLines(rowValues?.[column - 1], widths[outputCol - 1]);
         const wrap = lines > 1;
         if (wrap) height = Math.max(height, (heading ? 18 : 14) * lines + 3);
         dest.setAttribute('r', address(outputCol, rowNumber));
-        dest.setAttribute('s', styles(kindFor(column, line), cell, column, wrap));
+        dest.setAttribute('s', styles(kind, cell, column, wrap));
         child(dest, 'f')?.remove();
         rowOut.appendChild(dest);
         if (hasValue(cell)) count++;
@@ -397,7 +449,7 @@
     const book = root.XLSX.read(bytes, {type: 'array', cellFormula: false, cellDates: false, sheetStubs: true});
     const sheet = book.Sheets[source.name];
     const rows = new Array(dimensions.rows);
-    for (const [rowNumber, {cells}] of data) {
+    for (const [rowNumber, cells] of data) {
       const row = [];
       for (const [column, raw] of cells) {
         const cell = sheet[address(column, rowNumber)];
