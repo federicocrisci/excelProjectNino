@@ -5,6 +5,7 @@ Usage: python tests/verify_canvas.py Canvas-originale.xlsx New.xlsx
 """
 
 import argparse
+from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import posixpath
 import re
 from xml.etree import ElementTree as ET
@@ -14,11 +15,14 @@ from zipfile import ZipFile
 SHEET_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 DOC_REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
-ORDER = 'DRC-EGMOPQ-F-'
-HEADERS = (None,) * 7 + ('PREZZO ORIG.', 'SCONTO', 'IVA', 'CxS', 'CxB', 'TOTALE')
+ORDER = 'DRC-EGMO-PQF-'
+HEADERS = (None,) * 7 + ('PREZZO ORIG.', 'PR. IVATO', 'SCONTO', 'IVA', 'CxB', 'TOTALE')
 DESCRIPTION_COLUMNS = 'GHIJKLN'
 ADDRESS = re.compile(r'^([A-Z]+)([1-9][0-9]*)$')
 ESCAPE = re.compile(r'_x([0-9a-fA-F]{4})_')
+DECIMAL_TEXT = re.compile(r'(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)')
+CENT = Decimal('0.01')
+MAX_GROSS = Decimal('9999999999999.99')
 
 
 def tag(name):
@@ -108,11 +112,60 @@ def workbook_values(path):
         return names, bounds, values
 
 
+def price_argument(cell, strip_percent=False):
+    if cell is None:
+        return None
+    kind, raw = cell
+    if kind == 'text':
+        raw = raw.strip()
+        if strip_percent:
+            raw = raw.removesuffix('%').strip()
+        if DECIMAL_TEXT.fullmatch(raw) is None:
+            return None
+        raw = raw.replace(',', '.')
+    elif kind != 'number':
+        return None
+    value = Decimal(raw)
+    return value if value.is_finite() and value >= 0 else None
+
+
+def discount_argument(cell):
+    if cell is None:
+        return Decimal(0)
+    if cell[0] == 'text':
+        text_value = cell[1].strip().upper()
+        if text_value in ('', 'TP', 'SM'):
+            return Decimal(0)
+        if text_value.endswith('%'):
+            percent = price_argument(cell, strip_percent=True)
+            if percent is not None:
+                return percent / 100
+            return None
+    return price_argument(cell)
+
+
+def price_with_vat(price_cell, discount_cell, vat_cell):
+    price = price_argument(price_cell)
+    discount = discount_argument(discount_cell)
+    vat = price_argument(vat_cell, strip_percent=True)
+    if price is None or discount is None or discount > 1 or vat is None or vat > 100:
+        return None
+    with localcontext() as context:
+        context.prec = 15
+        price, discount, vat = +price, +discount, +vat
+    with localcontext() as context:
+        context.prec = max(50, price.adjusted() + 10)
+        net = (price * (1 - discount)).quantize(CENT, rounding=ROUND_HALF_EVEN)
+        gross = (net * (1 + vat / 100)).quantize(CENT, rounding=ROUND_HALF_EVEN)
+    return ('number', gross) if gross <= MAX_GROSS else None
+
+
 def expected_row(source, row, cols):
     def original(col):
         return source.get((row, col))
 
     main = [None if letter == '-' else original(column_number(letter)) for letter in ORDER]
+    main[8] = price_with_vat(main[7], main[9], main[10])
     quantity_column = None
     if main[4] is None:
         for column in (9, 8):  # Prefer I, then H, when E lacks a stored value.
@@ -148,9 +201,13 @@ def check(original, converted):
         actual = result.get((1, col))
         if actual != expected:
             raise ValueError(f'Intestazione {cell_name(1, col)}: {expected!r} != {actual!r}')
+    gross_prices = 0
     for row in range(1, rows + 1):
         for col, expected in enumerate(expected_row(source, row, cols), 1):
             received = result.get((row + 1, col))
+            if col == 9 and received is not None and received[0] == 'number':
+                received = 'number', Decimal(received[1])
+                gross_prices += 1
             if expected != received:
                 raise ValueError(
                     f'Riga madre {row} → {cell_name(row + 1, col)}: {expected!r} != {received!r}'
@@ -159,7 +216,7 @@ def check(original, converted):
     print(
         f'PASS OOXML: {out_bounds[0] * out_bounds[1]:,} celle di output verificate dal Canvas madre '
         f'({rows:,} righe, {projected:,} valori inclusi e {len(source) - projected:,} valori omessi da A/B). '
-        'Numeri confrontati senza arrotondare.'
+        f'{gross_prices:,} prezzi ivati verificati per calcolo; dati originali verificati senza arrotondare.'
     )
 
 

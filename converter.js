@@ -5,10 +5,10 @@
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
   // New Grieco's A–M layout, with labels for the values actually copied.
-  const ORDER = [4, 18, 3, null, 5, 7, 13, 15, 16, 17, null, 6, null];
-  const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'SCONTO', 'IVA', 'CxS', 'CxB', 'TOTALE'];
+  const ORDER = [4, 18, 3, null, 5, 7, 13, 15, null, 16, 17, 6, null];
+  const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'PR. IVATO', 'SCONTO', 'IVA', 'CxB', 'TOTALE'];
   const WIDTHS = [2.7109375, 16, 6.5703125, 4.28515625, 4.7109375, 47.7109375, 10.7109375,
-    13, 9.28515625, 9.28515625, 5, 5, 9.28515625];
+    13, 9.28515625, 9.28515625, 6, 5, 9.28515625];
   const SOURCE_COLS = 18;
   const ROW_HEIGHT = 12.75;
   const DETAILS = [8, 9, 10, 11, 12, 14];
@@ -161,13 +161,12 @@
       discount: font('003366', 10, true),
       price: font('0066CC', 10, true),
       marker: font('FF0000', 9, true),
-      variance: font('008000', 9, true),
       heading: font('FF0000', 13, true),
       headerBlank: font('FF0000', 13, true, 'Aptos Narrow'),
       headerPrice: font('3366FF', 9, true),
-      headerDiscount: font(null, 9, true),
-      headerVat: font('008000', 9, true),
-      headerStock: font('000080', 9, true),
+      headerVatPrice: font(null, 9, true),
+      headerDiscount: font('008000', 9, true),
+      headerVat: font('000080', 9, true),
       headerAvailability: font('003366', 9, true),
       headerTotal: font('FF0000', 9, true),
       giftsBody: font('203046', 10, false),
@@ -202,11 +201,12 @@
       marker: {fill: white, align: 'right'},
       headerBlank: {fill: white},
       headerPrice: {fill: white},
+      headerVatPrice: {fill: white},
       headerDiscount: {fill: white},
       headerVat: {fill: white},
-      headerStock: {fill: white},
       headerAvailability: {fill: white},
       headerTotal: {fill: white},
+      vatPrice: {font: 'discount', numberFormat: 2},
       total: {font: 'text', fill: white},
       text: {align: 'left'},
       giftsHeader: {border: giftsGrid, fill: giftsBlue, align: 'general'},
@@ -239,10 +239,10 @@
     return (kind, cell, originalColumn, wrap = false) => {
       const original = originals[Number(cell?.getAttribute('s') || 0)];
       if (!original) throw new Error('Riferimento a stile Excel non valido.');
-      const numFmtId = numberFormat(Number(original.getAttribute('numFmtId') || 0), originalColumn, cell);
+      const look = looks[kind] ?? {};
+      const numFmtId = look.numberFormat ?? numberFormat(Number(original.getAttribute('numFmtId') || 0), originalColumn, cell);
       const key = kind + ':' + numFmtId + ':' + wrap;
       if (!cache.has(key)) {
-        const look = looks[kind] ?? {};
         const [id, style] = append(xfs, 'xf', {
           numFmtId, fontId: palette[look.font ?? kind], fillId: look.fill ?? 0, borderId: look.border ?? hair, xfId: 0,
           applyNumberFormat: 1, applyFont: 1, applyFill: 1, applyBorder: 1, applyAlignment: 1
@@ -274,9 +274,9 @@
   }
 
   const COLUMN_STYLES = ['heading', 'ean', 'code', 'entry', 'quantity', 'description',
-    'marker', 'price', 'discount', 'discount', 'quantity', 'quantity', 'total'];
+    'marker', 'price', 'vatPrice', 'discount', 'quantity', 'quantity', 'total'];
   const HEADER_STYLES = ['headerBlank', 'headerBlank', 'headerBlank', 'headerBlank', 'headerBlank', 'headerBlank',
-    'headerBlank', 'headerPrice', 'headerDiscount', 'headerVat', 'headerStock', 'headerAvailability', 'headerTotal'];
+    'headerBlank', 'headerPrice', 'headerVatPrice', 'headerDiscount', 'headerVat', 'headerAvailability', 'headerTotal'];
 
   function kindFor(outputCol, heading, promotion) {
     if (heading && outputCol > 1 && outputCol !== 6 && outputCol !== 7) return 'section';
@@ -342,6 +342,59 @@
     return decoded ?? '';
   }
 
+  function decimalNumber(value) {
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (!/^(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(text)) return null;
+      value = Number(text.replace(',', '.'));
+    }
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  }
+
+  function discountRate(value) {
+    if (value == null || value === '') return 0;
+    if (typeof value === 'string') {
+      const text = value.trim().toUpperCase();
+      if (!text || text === 'TP' || text === 'SM') return 0;
+      if (text.endsWith('%')) {
+        const percent = decimalNumber(text.slice(0, -1));
+        return percent === null ? null : percent / 100;
+      }
+    }
+    return decimalNumber(value);
+  }
+
+  function decimalFraction(value) {
+    // Work at Excel's 15 significant digits while keeping the original cells intact.
+    const [digits, power] = value.toExponential(14).split('e');
+    const exponent = Number(power) - 14;
+    const integer = BigInt(digits.replace('.', ''));
+    if (exponent >= 0) return [integer * 10n ** BigInt(exponent), 1n];
+    return [integer, 10n ** BigInt(-exponent)];
+  }
+
+  function roundRatio(numerator, denominator) {
+    const cents = numerator / denominator;
+    const remainder = numerator % denominator * 2n;
+    return remainder > denominator || (remainder === denominator && cents % 2n === 1n) ? cents + 1n : cents;
+  }
+
+  function priceWithVat(row, cells) {
+    if ([15, 16, 17].some(column => cells.get(column)?.getAttribute('t') === 'e')) return null;
+    const price = decimalNumber(row?.[14]);
+    const discount = discountRate(row?.[15]);
+    const rawVat = row?.[16];
+    const vat = decimalNumber(typeof rawVat === 'string' ? rawVat.trim().replace(/%$/, '') : rawVat);
+    if (price === null || discount === null || discount > 1 || vat === null || vat > 100) return null;
+    const [priceUnits, priceScale] = decimalFraction(price);
+    const [discountUnits, discountScale] = decimalFraction(discount);
+    const [vatUnits, vatScale] = decimalFraction(vat);
+    const netCents = roundRatio(100n * priceUnits * (discountScale - discountUnits), priceScale * discountScale);
+    const grossCents = roundRatio(netCents * (100n * vatScale + vatUnits), 100n * vatScale);
+    if (grossCents > 999999999999999n) return null;
+    return (Number(grossCents) / 100).toFixed(2);
+  }
+
   function checkCell(cell, originalRef, anomalies) {
     const type = cell.getAttribute('t');
     const formula = child(cell, 'f');
@@ -367,15 +420,24 @@
     const sheetData = add(sheet, 'sheetData');
     view(sheet);
     const widths = WIDTHS.slice();
-    for (const row of values) {
+    const vatPrices = new Map();
+    for (const [rowNumber, cells] of data) {
+      const row = values[rowNumber - 1];
       if (!row) continue;
       const code = row[2];
       if (code != null) widths[2] = Math.max(widths[2], Math.min(24, String(code).length + 0.5));
-      for (const [src, dest] of [[14, 7], [15, 8], [16, 9]]) {
+      for (const [src, dest] of [[14, 7], [15, 9], [16, 10]]) {
         const number = row[src];
         if (typeof number === 'number' && Number.isFinite(number)) {
           widths[dest] = Math.max(widths[dest], String(Number(number.toPrecision(15))).length + (src === 15 ? 2 : 1));
         }
+      }
+      const ivato = priceWithVat(row, cells);
+      if (ivato !== null) {
+        vatPrices.set(rowNumber, ivato);
+        widths[8] = Math.max(widths[8], ivato.length + 1);
+      } else if (row[1] === 'I' && row[14] != null && row[14] !== '') {
+        anomalies.push('Riga ' + rowNumber + ': PR. IVATO non calcolato. Verifica prezzo, sconto e aliquota nel file madre.');
       }
     }
     setColumns(sheet, widths);
@@ -405,6 +467,12 @@
       for (const [index, columns] of projection.entries()) {
         const outputCol = index + 1;
         const ref = address(outputCol, rowNumber + 1);
+        if (outputCol === 9 && vatPrices.has(rowNumber)) {
+          const dest = add(rowOut, 'c', {r: ref, s: styles('vatPrice'), t: 'n'});
+          add(dest, 'v').textContent = vatPrices.get(rowNumber);
+          rowExpected.set(outputCol, rawValue(dest));
+          continue;
+        }
         const kind = kindFor(outputCol, heading, promotion);
         const column = columns[0];
         const cell = cells.get(column);

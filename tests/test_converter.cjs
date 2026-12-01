@@ -12,8 +12,8 @@ const XLSX = require('../vendor/xlsx.full.min.js');
 const fflate = require('../vendor/fflate.js');
 
 const ROOT = path.resolve(__dirname, '..');
-const ORDER = 'DRC-EGMOPQ-F-';
-const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'SCONTO', 'IVA', 'CxS', 'CxB', 'TOTALE'];
+const ORDER = 'DRC-EGMO-PQF-';
+const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'PR. IVATO', 'SCONTO', 'IVA', 'CxB', 'TOTALE'];
 const SHEET_OPTIONS = { type: 'array', cellFormula: true, cellNF: true, sheetStubs: true };
 const SHEET_SCRIPTS = ['vendor/fflate.js', 'vendor/xlsx.full.min.js', 'gifts.js', 'converter.js'];
 const FIRST_SHEET = book => book.Sheets[book.SheetNames[0]];
@@ -102,6 +102,12 @@ function compareCanvas(original, result) {
         checkDescription(outgoing[address], description, address);
         continue;
       }
+      if (col === 8) {
+        // Every calculated value is checked independently in verify_canvas.py.
+        const value = typedValue(outgoing[address]);
+        assert.ok(value === null || (value[0] === 'n' && Number.isFinite(value[1]) && value[1] >= 0), address);
+        continue;
+      }
       const from = direct === 'E' && fallback ? fallback : direct;
       const expected = from === '-' ? null : typedValue(get(from));
       assert.deepEqual(typedValue(outgoing[address]), expected, `${from}${row + 1} → ${address}`);
@@ -136,6 +142,15 @@ function createFixture(formula) {
   put(11, { E: '', G: 'Quantità impostata vuota', H: 6, I: 7 });
   put(12, { E: 9, G: 'NOTA SUI NUMERI', H: 0.123456789012345 });
   put(13, { J: 'PREMI' });
+  put(14, { G: 'SCONTO TESTUALE', O: 1.5, P: '7%', Q: 22 });
+  put(15, { G: 'VALORI TESTUALI', O: '1,00', P: '0,075', Q: '0' });
+  put(16, { G: 'IVA CON PARITA SUPERIORE', O: 1.05, P: 'TP', Q: 10 });
+  put(17, { G: 'IVA CON PARITA INFERIORE', O: '1.15', P: 'TP', Q: '10' });
+  put(18, { G: 'PREZZO NEGATIVO', O: -1, P: 0, Q: 22 });
+  put(19, { G: 'SCONTO NON NUMERICO', O: 1, P: 'NON VALIDO', Q: 22 });
+  put(20, { G: 'IVA FUORI INTERVALLO', O: 1, Q: 101 });
+  put(21, { G: 'SCONTO ASSENTE', O: 1.23, Q: 4 });
+  put(22, { G: 'PREZZO ZERO', O: 0, Q: 22 });
   const sheet = XLSX.utils.aoa_to_sheet(rows);
   sheet.G8 = { t: 'e', v: 0x07 }; // #DIV/0!, a saved value in the input.
   sheet.O3.z = '0.00';
@@ -180,9 +195,10 @@ async function main() {
     assert.equal(synthetic.outgoing.B8.w, '0000000012345', 'numeric EAN retains original zero-padding');
     assert.equal(synthetic.outgoing.H4.v, 0.123456789012345);
     assert.equal(synthetic.outgoing.H4.w, '0.123456789012345', 'price mask shows all source precision');
-    assert.equal(synthetic.outgoing.I4.v, 0.019876543210987);
-    assert.equal(synthetic.outgoing.I4.w, '1.9876543210987%', 'discount mask shows all source precision');
-    assert.equal(synthetic.outgoing.J4.v, 22);
+    assert.equal(synthetic.outgoing.I4.v, 0.15);
+    assert.equal(synthetic.outgoing.J4.v, 0.019876543210987);
+    assert.equal(synthetic.outgoing.J4.w, '1.9876543210987%', 'discount mask shows all source precision');
+    assert.equal(synthetic.outgoing.K4.v, 22);
     assert.equal(synthetic.outgoing.G4.v, 'PROMO originale');
     assert.equal(synthetic.outgoing.F4.v, '  Descrizione invariata \n con spazio finale  \n=1+2\n0\n  note  \n\ncolonna aggiuntiva');
     assert.equal(synthetic.outgoing.F4.f, undefined, 'formula-looking text stays text');
@@ -197,6 +213,16 @@ async function main() {
     assert.equal(synthetic.outgoing.F14.v, 'PREMI');
     assert.ok(newResult.anomalies.some(entry => /G8|riga 8/i.test(entry)), 'original Excel error is reported separately');
     console.log(`PASS Canvas futuro: ${synthetic.coordinates} celle di origine, proiezione, precisione, accorpamento in F e fallback in E.`);
+
+    const prices = [1.71, 0.92, 1.16, 1.26, null, null, null, 1.28, 0];
+    for (const [offset, expected] of prices.entries()) {
+      const row = offset + 15;
+      const ivato = synthetic.outgoing[`I${row}`];
+      assert.deepEqual(typedValue(ivato), expected === null ? null : ['n', expected], `IVATO at I${row}`);
+      if (expected !== null) assert.equal(ivato.w, expected.toFixed(2), `two decimal places at I${row}`);
+    }
+    assert.equal(typedValue(synthetic.outgoing.I6), null, 'gift without source price keeps I blank');
+    console.log('PASS IVATO: prezzi e sconti testuali, arrotondamento pari, zero, valori invalidi e omaggio senza prezzo.');
 
     const futureGifts = giftRows(synthetic.workbook);
     assert.equal(futureGifts.length, 1);
@@ -242,7 +268,15 @@ async function main() {
         assert.equal(outgoing.F3749.v, 'ACQUISTANDO 20 CT TRA');
         assert.equal(outgoing.F3782.v, 'IN OMAGGIO 1 CT DI\nPHON PROFESSIONALE 2200w');
         assert.equal(outgoing.F6846.v, 'PREMI');
-        assert.equal(outgoing.I6858.v, '1,5€/CT');
+        assert.equal(outgoing.J6858.v, '1,5€/CT');
+        assert.deepEqual(typedValue(outgoing.H3), ['n', 3.25]);
+        assert.deepEqual(typedValue(outgoing.I3), ['n', 3.96]);
+        assert.deepEqual(typedValue(outgoing.J3), ['s', 'TP']);
+        assert.deepEqual(typedValue(outgoing.K3), ['n', 22]);
+        assert.deepEqual(typedValue(outgoing.I2852), ['n', 1.71], 'half-cent normalized to Excel precision before rounding');
+        assert.deepEqual(typedValue(outgoing.I2853), ['n', 1.09]);
+        assert.equal(typedValue(outgoing.I3782), null);
+        assert.equal(typedValue(outgoing.I6858), null);
         assert.equal(outgoing['!ref'], 'A1:M6859');
         const gifts = giftRows(workbook);
         assert.equal(gifts.length, 11);

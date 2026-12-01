@@ -14,8 +14,9 @@ installazioni, account o un server. New.html contiene le librerie necessarie.
 FOGLI DEL FILE SCARICATO
 CANVAS usa le colonne A–M di New Grieco e ha le intestazioni in riga 1.
 Le righe del file madre seguono nello stesso ordine, compresi omaggi, note e
-premi. Prezzo originale, sconto e IVA sono in H, I e J. Le categorie ripetute
-e la sigla tecnica del file madre non occupano colonne aggiuntive.
+premi. Il prezzo originale è in H. In I compare il prezzo IVA inclusa,
+calcolato con lo sconto in J e l’aliquota in K, quando disponibili. Gli
+omaggi senza prezzo mantengono le celle del prezzo vuote.
 
 OMAGGI elenca le condizioni individuate nel Canvas, con testo originale e
 riferimenti alle righe di origine. Quando un abbinamento o un dato resta
