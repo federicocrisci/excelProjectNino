@@ -1,266 +1,206 @@
-/* Independent regression/functional tests. Run:
- * node tests/test_converter.cjs [original.xlsx] [reference.xls]
- * The private workbooks are not distributed with the application.
+/* Run with Node, Playwright and Chromium.
+ * node tests/test_converter.cjs [Canvas-originale.xlsx] [New.xlsx]
+ * The private source workbook is optional and is never bundled.
  */
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
 const os = require('node:os');
+const path = require('node:path');
+const { chromium } = require('playwright');
 const XLSX = require('../vendor/xlsx.full.min.js');
-const fflate = require('../vendor/fflate.js');
-const root = path.resolve(__dirname, '..');
 
-function filesUnder(dir) {
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir, {withFileTypes:true}).flatMap(ent => {
-    const p = path.join(dir, ent.name);
-    return ent.isDirectory() ? filesUnder(p) : [p];
-  });
+const ROOT = path.resolve(__dirname, '..');
+const ORDER = [18, 3, 7, 5, 6, 15, 16, 17, 1, 2, 4, 8, 9, 10, 11, 12, 13, 14];
+const SHEET_OPTIONS = { type: 'array', cellFormula: true, cellNF: true, sheetStubs: true };
+const SHEET_SCRIPTS = ['vendor/fflate.js', 'vendor/xlsx.full.min.js', 'gifts.js', 'converter.js'];
+const FIRST_SHEET = book => book.Sheets[book.SheetNames[0]];
+const READ = bytes => XLSX.read(bytes, SHEET_OPTIONS);
+
+function findCanvas49() {
+  const directory = '/workspace/attachments';
+  if (!fs.existsSync(directory)) return undefined;
+  return fs.readdirSync(directory, { recursive: true }).filter(file =>
+    path.basename(file) === '49,1 30nov-04dic.xlsx'
+  ).map(file => path.join(directory, file))[0];
 }
-const attachments = filesUnder('/workspace/attachments');
-const originalPath = process.argv[2] || attachments.find(p => path.basename(p) === '44,1 26-30ott.xlsx');
-const referencePath = process.argv[3] || attachments.find(p => path.basename(p) === 'New Grieco N°44.xls');
-if (!originalPath || !referencePath || !fs.existsSync(originalPath) || !fs.existsSync(referencePath)) {
-  console.error('Fixture mancanti. Specificare il Canvas originale e il riferimento come argomenti. Nessun test eseguito.');
-  process.exit(2);
+
+// Convert through the same browser globals as the offline application, with the network disabled.
+async function convert(page, bytes) {
+  const result = await page.evaluate(base64 => {
+    const { bytes, stats, anomalies } = CanvasConverter.convert(Uint8Array.from(atob(base64), ch => ch.charCodeAt(0)));
+    const pieces = [];
+    for (let i = 0; i < bytes.length; i += 32768) {
+      pieces.push(String.fromCharCode(...bytes.subarray(i, i + 32768)));
+    }
+    return { base64: btoa(pieces.join('')), stats, anomalies };
+  }, Buffer.from(bytes).toString('base64'));
+  return { bytes: Buffer.from(result.base64, 'base64'), stats: result.stats, anomalies: result.anomalies };
 }
-for (const name of ['template.js','converter.js']) {
-  if (!fs.existsSync(path.join(root,name))) {
-    console.error(name + ' non ancora disponibile. Nessun test eseguito.');
-    process.exit(2);
+
+function typedValue(cell) {
+  if (!cell || cell.t === 'z' || cell.v === undefined || cell.v === null) return null;
+  return [cell.t, cell.v];
+}
+
+function compareCanvas(original, result) {
+  const incoming = FIRST_SHEET(READ(original));
+  const workbook = READ(result);
+  assert.deepEqual(workbook.SheetNames, ['CANVAS', 'OMAGGI']);
+  const outgoing = workbook.Sheets.CANVAS;
+  const sourceRange = XLSX.utils.decode_range(incoming['!ref']);
+  const outputRange = XLSX.utils.decode_range(outgoing['!ref']);
+  assert.deepEqual(outputRange.e, sourceRange.e, 'same final row and column');
+  let populated = 0;
+  // Include all positions, even cells that are absent, empty rows and styled trailing blanks.
+  for (let row = 0; row <= sourceRange.e.r; row++) {
+    for (let col = 0; col <= sourceRange.e.c; col++) {
+      const originalCol = col < ORDER.length ? ORDER[col] - 1 : col;
+      const inputAddress = XLSX.utils.encode_cell({ r: row, c: originalCol });
+      const outputAddress = XLSX.utils.encode_cell({ r: row, c: col });
+      const expected = typedValue(incoming[inputAddress]);
+      assert.deepEqual(typedValue(outgoing[outputAddress]), expected, `${inputAddress} → ${outputAddress}`);
+      if (expected !== null) populated++;
+    }
+  }
+  return { workbook, outgoing, populated, coordinates: (sourceRange.e.r + 1) * (sourceRange.e.c + 1) };
+}
+
+function createFixture(formula) {
+  const rows = [];
+  const put = (row, cells) => {
+    rows[row - 1] = Array.from({ length: 20 });
+    for (const [col, value] of Object.entries(cells)) rows[row - 1][XLSX.utils.decode_col(col)] = value;
+  };
+  const category = 'LINEA FUTURA';
+  put(1, { A: category, D: category, M: 'NOVITÀ – solo dal Canvas' });
+  put(2, { A: category, G: 'ACQUISTANDO 7 PZ TRA' });
+  const product = {
+    A: category, B: 'I', C: '000321', E: 4, F: 20,
+    G: '  Descrizione invariata \n con spazio finale  ',
+    H: '=1+2', J: false, M: 'PROMO originale', N: '  note  ', O: 0.123456789012345,
+    P: 0.019876543210987, Q: 22, R: '0002789012345', S: '', T: 'colonna aggiuntiva',
+  };
+  put(3, product);
+  put(4, product);
+  put(5, { A: category, B: 'I', C: '000999', G: 'IN OMAGGIO 2 PZ DI', J: 'ACCESSORIO FUTURO', P: 'SM' });
+  put(6, {});
+  put(7, { A: 'ALTRA LINEA', B: 'I', C: 776, E: 4, F: 20, G: 'PRODOTTO CON EAN NUMERICO', O: 2, P: 'TP', Q: 22, R: 12345 });
+  put(8, { I: 'PREMI', P: '1,5€/CT' });
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  sheet.G8 = { t: 'e', v: 0x07 }; // #DIV/0!, a saved value in the input.
+  sheet.O3.z = '0.00';
+  sheet.P3.z = '0%';
+  sheet.R7.z = '0000000000000';
+  if (formula) sheet.O7 = formula;
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, 'Canvas futuro');
+  return XLSX.write(book, { type: 'buffer', bookType: 'xlsx', bookSST: true });
+}
+
+function giftRows(workbook) {
+  return XLSX.utils.sheet_to_json(workbook.Sheets.OMAGGI, { header: 1, raw: true, blankrows: false }).slice(1);
+}
+
+async function main() {
+  const originalPath = process.argv[2] || findCanvas49();
+  const cloudChromium = '/usr/bin/chromium';
+  const executablePath = process.env.CHROMIUM_PATH || (fs.existsSync(cloudChromium) ? cloudChromium : undefined);
+  const browser = await chromium.launch({ executablePath });
+  try {
+    const context = await browser.newContext({ offline: true });
+    const page = await context.newPage();
+    const requests = [];
+    page.on('request', request => requests.push(request.url()));
+    for (const script of SHEET_SCRIPTS) await page.addScriptTag({ path: path.join(ROOT, script) });
+
+    const future = createFixture();
+    const newResult = await convert(page, future);
+    const synthetic = compareCanvas(future, newResult.bytes);
+    assert.equal(synthetic.outgoing.A3.v, '0002789012345');
+    assert.equal(synthetic.outgoing.B3.v, '000321');
+    assert.equal(synthetic.outgoing.B4.v, '000321', 'duplicate retained in position');
+    assert.equal(synthetic.outgoing.A7.w, '0000000012345', 'numeric EAN retains original zero-padding');
+    assert.equal(synthetic.outgoing.F3.v, 0.123456789012345);
+    assert.equal(synthetic.outgoing.F3.w, '0.123456789012345', 'price mask shows all source precision');
+    assert.equal(synthetic.outgoing.G3.v, 0.019876543210987);
+    assert.equal(synthetic.outgoing.G3.w, '1.9876543210987%', 'discount mask shows all source precision');
+    assert.equal(synthetic.outgoing.H3.v, 22);
+    assert.equal(synthetic.outgoing.L3.v, '=1+2');
+    assert.equal(synthetic.outgoing.L3.f, undefined, 'formula-looking text stays text');
+    assert.equal(synthetic.outgoing.T3.v, 'colonna aggiuntiva');
+    assert.equal(synthetic.outgoing.C8.t, 'e');
+    assert.ok(newResult.anomalies.some(entry => /G8|riga 8/i.test(entry)), 'original Excel error is reported separately');
+    console.log(`PASS Canvas futuro: ${synthetic.coordinates} celle, tipi, precisione, duplicati, colonne extra ed errore Excel.`);
+
+    const futureGifts = giftRows(synthetic.workbook);
+    assert.equal(futureGifts.length, 1);
+    assert.deepEqual(futureGifts[0].slice(0, 9), [
+      'LINEA FUTURA', 'ACQUISTANDO 7 PZ TRA', 7, 'pezzi', 'IN OMAGGIO 2 PZ DI', '000999', 'ACCESSORIO FUTURO', 2, 'pezzi',
+    ]);
+    assert.match(futureGifts[0][10], /\b2\b/);
+    assert.match(futureGifts[0][10], /\b5\b/);
+    console.log('PASS Omaggio futuro: unità PZ, codice testuale, fonti e quantità dal nuovo file.');
+
+    const cachedFormula = createFixture({ t: 'n', v: 42, f: '40+2' });
+    const cachedResult = await convert(page, cachedFormula);
+    const cached = compareCanvas(cachedFormula, cachedResult.bytes);
+    assert.equal(cached.outgoing.F7.v, 42);
+    assert.equal(cached.outgoing.F7.f, undefined);
+    assert.ok(cachedResult.anomalies.some(entry => /O7.*formula/i.test(entry)));
+    await assert.rejects(() => convert(page, createFixture({ t: 'n', f: '40+2' })), /formula.*risultato salvato/i);
+    console.log('PASS Formule: risultato salvato conservato e segnalato; senza risultato conversione bloccata.');
+
+    await assert.rejects(() => convert(page, Buffer.from('invalid excel')));
+    await assert.rejects(() => convert(page, newResult.bytes));
+    console.log('PASS Input non valido e file già convertito rifiutati.');
+
+    if (originalPath) {
+      const original = fs.readFileSync(originalPath);
+      const generated = await convert(page, original);
+      const comparison = compareCanvas(original, generated.bytes);
+      console.log(`PASS Canvas allegato: ${comparison.coordinates} celle confrontate, ${comparison.populated} con valori.`);
+
+      if (path.basename(originalPath) === '49,1 30nov-04dic.xlsx') {
+        const { outgoing, workbook, populated, coordinates } = comparison;
+        assert.equal(coordinates, 123444);
+        assert.equal(populated, 62561);
+        assert.equal(outgoing.B145.v, 26327);
+        assert.equal(outgoing.B146.v, 26327);
+        assert.equal(outgoing.M501.v, 12);
+        assert.equal(outgoing.N501.v, 'DENT. SENSODYNE 80+20ML FRESH CLEAN');
+        assert.equal(outgoing.C3748.v, 'ACQUISTANDO 20 CT TRA');
+        assert.equal(outgoing.N3781.v, 'PHON PROFESSIONALE 2200w');
+        assert.equal(outgoing.N6845.v, 'PREMI');
+        assert.equal(outgoing.G6857.v, '1,5€/CT');
+        assert.equal(outgoing['!ref'], 'A1:R6858');
+        const gifts = giftRows(workbook);
+        assert.equal(gifts.length, 11);
+        const elvive = gifts.find(row => row[0].startsWith('ELVIVE'));
+        assert.ok(elvive, 'Elvive present');
+        assert.deepEqual(elvive.slice(1, 9), ['ACQUISTANDO 20 CT TRA', 20, 'cartoni', 'IN OMAGGIO 1 CT DI', 36, 'PHON PROFESSIONALE 2200w', 1, 'cartoni']);
+        assert.match(elvive[10], /3748/);
+        assert.match(elvive[10], /3781/);
+        const venus = gifts.find(row => row[0].includes('VENUS'));
+        assert.ok(venus && /\(1\+1\)/.test(venus[1]));
+        assert.match(venus[12], /Da verificare/i);
+        assert.equal(gifts.filter(row => row[0].includes('SCOTTONELLE')).length, 2);
+        console.log('PASS Canvas 49: duplicati, composizione, nota Elvive, omaggio, PREMI e righe finali; 11 record omaggi.');
+      }
+      const outputPath = process.argv[3] || path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-verified-')), 'New.xlsx');
+      fs.writeFileSync(outputPath, generated.bytes);
+      console.log(`Excel verificato: ${outputPath}`);
+    } else {
+      console.log('SKIP Canvas reale: passare il percorso dell’allegato per verificare tutte le sue celle.');
+    }
+    assert.deepEqual(requests, [], 'no outbound requests during any conversion');
+    console.log('PASS Conversioni con Chromium offline, senza richieste di rete.');
+  } finally {
+    await browser.close();
   }
 }
-const ctx = {
-  XLSX, fflate, console, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder,
-  atob: s => Buffer.from(s,'base64').toString('binary'),
-  btoa: s => Buffer.from(s,'binary').toString('base64'),
-  setTimeout, clearTimeout,
-};
-ctx.window = ctx;
-ctx.globalThis = ctx;
-vm.createContext(ctx);
-for (const name of ['template.js','converter.js']) vm.runInContext(fs.readFileSync(path.join(root,name),'utf8'), ctx, {filename:name});
-const converter = ctx.CanvasConverter;
-assert.ok(converter && typeof converter.analyze === 'function' && typeof converter.generate === 'function');
-const readWorkbook = bytes => XLSX.read(bytes,{type:'array',cellFormula:true,cellStyles:true});
-const originalBytes = fs.readFileSync(originalPath);
-const referenceWorkbook = readWorkbook(fs.readFileSync(referencePath));
-const reference = referenceWorkbook.Sheets[referenceWorkbook.SheetNames[0]];
-const ab = bytes => bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
-const value = cell => !cell || cell.v === null || cell.v === undefined ? '' : cell.v;
-const str = cell => String(value(cell));
-const cleanFormula = f => String(f || '').replace(/^=/,'').replace(/\$/g,'').replace(/\s+/g,'').toUpperCase();
-const sheetOf = wb => wb.Sheets[wb.SheetNames[0]];
-const productRows = sheet => {
-  const range = XLSX.utils.decode_range(sheet['!ref']);
-  const rows=[];
-  for(let r=1;r<=range.e.r+1;r++) if(value(sheet['C'+r]) !== '') rows.push(r);
-  return rows;
-};
-const rowForCode = (sheet,code) => productRows(sheet).find(r=>str(sheet['C'+r])===String(code));
-const output = async (analysis,stockMode='reference') => {
-  const result=await converter.generate(analysis,{stockMode});
-  const bytes=result && result.bytes ? result.bytes : result;
-  assert.ok(bytes && bytes.byteLength>1000,'output must be a real workbook');
-  return {bytes,sheet:sheetOf(readWorkbook(bytes))};
-};
-const mutated = edit => {
-  const wb=readWorkbook(originalBytes);
-  const s=sheetOf(wb);
-  edit(s);
-  return XLSX.write(wb,{bookType:'xlsx',type:'buffer'});
-};
-const put = (s,address,v) => {s[address]={t:typeof v==='number'?'n':'s',v};};
-const analyzeBytes = bytes => converter.analyze(ab(bytes),'test.xlsx');
-let passed=0;
-async function test(name,run) {
-  await run();
-  passed++;
-  console.log('PASS '+name);
-}
 
-(async()=>{
-  const baseline=await analyzeBytes(originalBytes);
-  const baselineOutput=await output(baseline,'reference');
-  const generated=baselineOutput.sheet;
-
-  await test('Baseline: all products and duplicate occurrences survive the intended selection',async()=>{
-    assert.equal(baseline.stats.sourceProducts,6237);
-    assert.equal(baseline.stats.outputProducts,6235);
-    assert.equal(productRows(generated).length,6235);
-    assert.equal(XLSX.utils.decode_range(generated['!ref']).e.r+1,6619);
-    const frequencies=s=>{const m=new Map();for(const r of productRows(s)){const c=str(s['C'+r]);m.set(c,(m.get(c)||0)+1);}return m;};
-    assert.deepEqual(frequencies(generated),frequencies(reference));
-  });
-
-  await test('Baseline: complete cell comparison to client reference, with documented corrections only',async()=>{
-    let cells=0;
-    for(let r=1;r<=6619;r++)for(let c=0;c<13;c++){
-      const address=XLSX.utils.encode_cell({r:r-1,c});
-      const expected=reference[address],actual=generated[address];
-      if(c===12){
-        if(r===2)assert.equal(cleanFormula(actual?.f),'SUM(M3:M6619)',address+' total includes final row');
-        else if(expected?.f)assert.equal(cleanFormula(actual?.f),cleanFormula(expected.f),address+' line formula');
-        else assert.equal(value(actual),value(expected),address+' blank/nonformula total cell');
-      }else if(str(reference['C'+r])==='26794'&&(c===7||c===8)){
-        assert.equal(value(actual),c===7?22.45:27.39,address+' uses source price instead of 224.45 typo');
-      }else assert.equal(value(actual),value(expected),address);
-      cells++;
-    }
-    console.log('  Compared '+cells+' cells, including section and detail rows.');
-  });
-
-  await test('All original EANs and article codes remain text',async()=>{
-    for(const r of productRows(generated)){
-      assert.equal(generated['C'+r].t,'s','article code at row '+r);
-      if(value(generated['B'+r])!=='')assert.equal(generated['B'+r].t,'s','EAN at row '+r);
-    }
-  });
-
-  await test('Line formulas and total recalculate in Excel',async()=>{
-    for(const r of productRows(generated))assert.equal(cleanFormula(generated['M'+r]?.f),`D${r}*E${r}*H${r}`);
-    const zip=fflate.unzipSync(baselineOutput.bytes);
-    const workbook=fflate.strFromU8(zip['xl/workbook.xml']);
-    assert.match(workbook,/<calcPr\b[^>]*(?:fullCalcOnLoad="(?:1|true)"|forceFullCalc="(?:1|true)")/);
-  });
-
-  await test('Blank-stock mode never invents the missing CxS inventory',async()=>{
-    const blank=await output(baseline,'blank');
-    assert.equal(value(blank.sheet.K1),'CxS');
-    for(const r of productRows(blank.sheet))assert.equal(value(blank.sheet['K'+r]),'','K'+r);
-    assert.ok(productRows(reference).some(r=>Number(value(reference['K'+r]))>0),'fixture contains actual historical stock');
-  });
-
-  await test('Workbook preserves reference style parts and removes broken external workbook links',async()=>{
-    const model=ctx.CANVAS_MODEL;
-    assert.ok(model?.templateZip,'embedded template available');
-    const template=fflate.unzipSync(new Uint8Array(Buffer.from(model.templateZip,'base64')));
-    const zip=fflate.unzipSync(baselineOutput.bytes);
-    assert.equal(fflate.strFromU8(zip['xl/styles.xml']),fflate.strFromU8(template['xl/styles.xml']),'font/border/fill/number-format XML unchanged');
-    const xml=fflate.strFromU8(zip['xl/worksheets/sheet1.xml']);
-    const templ=fflate.strFromU8(template['xl/worksheets/sheet1.xml']);
-    assert.equal(xml.match(/<cols>.*?<\/cols>/s)?.[0],templ.match(/<cols>.*?<\/cols>/s)?.[0],'reference column widths retained');
-    assert.ok(!Object.keys(zip).some(k=>k.startsWith('xl/externalLinks/')),'no external link parts');
-    assert.ok(!fflate.strFromU8(zip['xl/workbook.xml']).includes('<externalReferences>'),'no external refs');
-    assert.ok(!fflate.strFromU8(zip['xl/workbook.xml']).includes('#REF!'),'no broken defined names');
-  });
-
-  await test('Updated input prices, discount and VAT replace old reference prices',async()=>{
-    const input=mutated(s=>{put(s,'O2',0.99);put(s,'P2',0.1);put(s,'Q2',10);});
-    const result=await output(await analyzeBytes(input));
-    const r=rowForCode(result.sheet,29065);
-    assert.ok(r,'changed product retained');
-    assert.equal(value(result.sheet['H'+r]),0.89);
-    assert.equal(value(result.sheet['I'+r]),0.98);
-  });
-
-  await test('A new article is retained, classified visibly and preserves leading-zero EAN text',async()=>{
-    const input=mutated(s=>{
-      const r=XLSX.utils.decode_range(s['!ref']).e.r+2;
-      put(s,'A'+r,'CATEGORIA TEST NUOVA');put(s,'B'+r,'I');put(s,'C'+r,99999999);
-      put(s,'E'+r,12);put(s,'F'+r,24);put(s,'G'+r,'ARTICOLO TEST NUOVO');
-      put(s,'O'+r,2.5);put(s,'P'+r,'TP');put(s,'Q'+r,22);put(s,'R'+r,'0012345678901');
-      s['!ref']='A1:R'+r;
-    });
-    const analysis=await analyzeBytes(input);
-    const result=await output(analysis);
-    assert.equal(productRows(result.sheet).length,6236);
-    const r=rowForCode(result.sheet,99999999);assert.ok(r);
-    assert.equal(value(result.sheet['B'+r]),'0012345678901');
-    assert.equal(result.sheet['B'+r].t,'s');
-    assert.equal(value(result.sheet['H'+r]),2.5);assert.equal(value(result.sheet['I'+r]),3.05);
-    assert.ok(Object.values(result.sheet).some(c=>c&&c.v&&String(c.v).includes('CATEGORIA TEST NUOVA')),'new category heading retained');
-    assert.ok(analysis.warnings?.length,'new products need visible review');
-  });
-
-  await test('An unknown SM gift without a source price never inherits an invented price',async()=>{
-    const input=mutated(s=>{
-      const r=XLSX.utils.decode_range(s['!ref']).e.r+2;
-      put(s,'A'+r,'OMAGGIO TEST NUOVO');put(s,'B'+r,'I');put(s,'C'+r,99999998);
-      put(s,'E'+r,1);put(s,'F'+r,1);put(s,'G'+r,'OMAGGIO TEST SENZA PREZZO');
-      put(s,'P'+r,'SM');put(s,'Q'+r,22);s['!ref']='A1:R'+r;
-    });
-    const analysis=await analyzeBytes(input);
-    const result=await output(analysis);
-    const r=rowForCode(result.sheet,99999998);assert.ok(r,'unknown gift retained');
-    assert.equal(value(result.sheet['H'+r]),'');assert.equal(value(result.sheet['I'+r]),'');
-    assert.ok(analysis.audit.some(a=>String(a.code)==='99999998'&&a.type==='prezzo mancante'),'missing price explicitly reported');
-  });
-
-  await test('A changed gift cannot inherit an old externally supplied price',async()=>{
-    const input=mutated(s=>{put(s,'J557','PIASTRA NUOVO MODELLO TEST');});
-    const analysis=await analyzeBytes(input);
-    const result=await output(analysis);
-    const r=rowForCode(result.sheet,8534);assert.ok(r,'changed gift retained');
-    assert.equal(value(result.sheet['H'+r]),'','old manual net 10.00 must not be reused');
-    assert.equal(value(result.sheet['I'+r]),'','old manual gross must not be reused');
-    assert.ok(analysis.audit.some(a=>String(a.code)==='8534'&&a.type==='prezzo mancante'));
-  });
-
-  await test('Unknown purchasing conditions are explicitly reported for review',async()=>{
-    const text='ACQUISTANDO 7 CT CONDIZIONE TEST NUOVA';
-    const input=mutated(s=>{
-      const r=XLSX.utils.decode_range(s['!ref']).e.r+2;
-      put(s,'A'+r,'CATEGORIA NOTA TEST');put(s,'G'+r,text);s['!ref']='A1:R'+r;
-    });
-    const analysis=await analyzeBytes(input);
-    assert.ok(analysis.audit.some(a=>String(a.detail).includes(text)),'unmapped condition present in report');
-    assert.ok(analysis.warnings.some(w=>String(w).toLowerCase().includes('note commerciali')),'unmapped condition visibly warned');
-  });
-
-  await test('Deleted products are not reintroduced from the old template',async()=>{
-    const input=mutated(s=>{for(let c=0;c<18;c++)delete s[XLSX.utils.encode_cell({r:1,c})];});
-    const result=await output(await analyzeBytes(input));
-    assert.equal(rowForCode(result.sheet,29065),undefined);
-    assert.equal(productRows(result.sheet).length,6234);
-    const last=XLSX.utils.decode_range(result.sheet['!ref']).e.r+1;
-    assert.equal(cleanFormula(result.sheet.M2?.f),`SUM(M3:M${last})`,'total adapts to changed row count');
-  });
-
-  await test('Deleted display products never leave stale composition lines behind',async()=>{
-    const input=mutated(s=>{for(let c=0;c<18;c++)delete s[XLSX.utils.encode_cell({r:820,c})];});
-    const result=await output(await analyzeBytes(input));
-    assert.equal(rowForCode(result.sheet,23475),undefined);
-    assert.ok(!Object.values(result.sheet).some(c=>c&&String(c.v).includes('48 DEO BOROTALCO SPRAY ORIGINALE')),'composition belongs to deleted display parent');
-  });
-
-  await test('Changed display compositions use the new input quantities, text and EAN',async()=>{
-    const input=mutated(s=>{put(s,'I822',60);put(s,'J822','DEO BOROTALCO TEST AGGIORNATO');put(s,'R822','0012345678901');});
-    const result=await output(await analyzeBytes(input));
-    const range=XLSX.utils.decode_range(result.sheet['!ref']);
-    let found;
-    for(let r=1;r<=range.e.r+1;r++)if(str(result.sheet['F'+r]).includes('DEO BOROTALCO TEST AGGIORNATO'))found=r;
-    assert.ok(found,'new composition description must be exported');
-    assert.match(str(result.sheet['F'+found]),/60/,'new composition quantity');
-    assert.equal(value(result.sheet['B'+found]),'0012345678901');
-    assert.equal(result.sheet['B'+found].t,'s');
-  });
-
-  await test('Changed source description suffixes never retain their old wording',async()=>{
-    const input=mutated(s=>{put(s,'J1002','palette+zucchero NUOVO');});
-    const result=await output(await analyzeBytes(input));
-    const r=rowForCode(result.sheet,28187);assert.ok(r);
-    assert.ok(!str(result.sheet['F'+r]).includes('paletta+bicchiere+zucchero'),'old source suffix removed');
-    assert.ok(Object.values(result.sheet).some(c=>c&&String(c.v).includes('palette+zucchero NUOVO')),'new source suffix retained');
-  });
-
-  await test('Descriptions are written as literal strings, never executable Excel formulas',async()=>{
-    const text='=HYPERLINK("https://example.com","test")';
-    const input=mutated(s=>{put(s,'G2',text);});
-    const result=await output(await analyzeBytes(input));
-    const r=rowForCode(result.sheet,29065);assert.ok(r);
-    assert.equal(result.sheet['F'+r].f,undefined);
-    assert.ok(str(result.sheet['F'+r]).startsWith(text));
-  });
-
-  await test('Malformed and already-processed workbooks fail clearly',async()=>{
-    await assert.rejects(()=>analyzeBytes(Buffer.from('not an Excel file')));
-    await assert.rejects(()=>analyzeBytes(fs.readFileSync(referencePath)));
-  });
-
-  const tempDir=fs.mkdtempSync(path.join(os.tmpdir(),'canvas-verified-'));
-  fs.writeFileSync(path.join(tempDir,'New.xlsx'),baselineOutput.bytes);
-  console.log(`\n${passed} functional tests passed. Verified workbook: ${path.join(tempDir,'New.xlsx')}`);
-})().catch(error=>{console.error('\nFAIL after '+passed+' completed tests.');console.error(error);process.exitCode=1;});
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -1,45 +1,36 @@
-# New — Canvas offline
+# New — Convertitore Canvas offline
 
-Convertitore locale del formato Canvas A–R nel layout `New Grieco N°44`, con download di `New.xlsx`. Il file di distribuzione `New.html` è autonomo: nessun server, installazione o collegamento Internet richiesto. Le CxS rimangono vuote, come richiesto.
+Scarica [New-Canvas-offline.zip](download/New-Canvas-offline.zip), estrailo e apri `New.html` in un browser aggiornato. Seleziona il Canvas originale `.xlsx`, leggi le eventuali segnalazioni e premi **Scarica New.xlsx**. Il programma funziona senza Internet, server o installazioni. Le istruzioni sono anche in [LEGGIMI.txt](LEGGIMI.txt).
 
-## Scarica il programma
+## I due fogli
 
-**[Scarica lo ZIP pronto all'uso](https://github.com/federicocrisci/excelProjectNino/raw/refs/heads/main/download/New-Canvas-offline.zip)**, estrailo e apri `New.html` con un doppio clic. Carica il Canvas originale, controlla le segnalazioni e scarica `New.xlsx`.
+**CANVAS** mantiene i numeri di riga originali, comprese le righe vuote, e riporta tutte le colonne. Copia valori e tipi Excel direttamente dall’originale. Codici testuali, zeri iniziali, stringhe vuote e precisione dei numeri restano nel file. Prezzo, sconto e IVA rimangono separati. Anche composizioni, note e premi sono riportati nelle celle. Le segnalazioni sono consultabili e copiabili dall’interfaccia.
 
-La cartella [download](download/) contiene anche l'HTML autonomo. Per scaricare tutto il progetto, usa **Code → Download ZIP** su GitHub e apri `index.html` nella cartella estratta.
+| Colonna in CANVAS | A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Colonna originale | R | C | G | E | F | O | P | Q | A | B | D | H | I | J | K | L | M | N |
 
-Per l'uso quotidiano leggere [LEGGIMI.txt](LEGGIMI.txt). Le regole inferite, le informazioni manuali e le anomalie del campione sono descritte in [REPORT.md](REPORT.md).
+Le colonne A–H mostrano nell’ordine EAN, codice, descrizione o nota, le due quantità, prezzo, sconto e IVA. La stessa riga può contenere valori diversi nelle sezioni promozionali e nei premi. Le colonne aggiuntive da S in poi mantengono la posizione.
 
-## Sviluppo
+**OMAGGI** riporta le condizioni individuate nel foglio originale e le righe che documentano ciascun risultato. La colonna del collegamento distingue le condizioni esplicite dagli abbinamenti ricavati dalla sequenza delle righe. Le quantità e le unità mancanti restano vuote. Le informazioni dubbie sono indicate con «Da verificare».
 
-Aprire `index.html` per usare la versione a file separati, oppure generare l'applicazione autonoma:
+Il formato supportato è un Canvas Excel `.xlsx` standard con un solo foglio e almeno le colonne A–R. Eventuali formule vengono esportate come risultati salvati nel file madre e segnalate. La conversione chiede un file salvato con i risultati quando mancano. Le note del formato Canvas sono testi nelle celle.
 
-```sh
-python tools/package_app.py
-```
+## Sviluppo e verifica
 
-Il comando produce `dist/New.html` e `dist/New-Canvas-offline.zip`. Il pacchetto contiene l'HTML, la guida e le licenze. Le librerie JavaScript sono incluse in `vendor`; non serve `npm install`. `template.js` include il catalogo e gli stili ricavati dagli esempi del cliente, senza dover distribuire gli allegati originali.
-
-Per ricostruire il modello servono Python, openpyxl, xlrd e la conversione XLS→XLSX del campione mediante LibreOffice. Il comando completo è nel report. Non è necessario ricostruire il modello per usare il programma o eseguire i test.
-
-## Validazione
+Apri `index.html` per usare i sorgenti locali. Per ricreare l’HTML autonomo e lo ZIP in `download/`:
 
 ```sh
-node tests/test_converter.cjs /percorso/originale.xlsx /percorso/riferimento.xls
+python tools/package_app.py --output download
 ```
 
-Le fixture originali sono dati del cliente e non sono incluse nello ZIP. Nella macchina cloud i test trovano automaticamente i due allegati in `/workspace/attachments`.
+Per eseguire le verifiche di regressione usa Node.js con Playwright e Chromium. Puoi indicare il binario del browser tramite `CHROMIUM_PATH`. Python esegue un confronto indipendente dei dati OOXML, inclusi i numeri confrontati senza arrotondamento.
 
-Risultato sul campione: 17 test funzionali superati; 86.047 celle confrontate; 6.235 articoli e 22 dettagli riprodotti. Il confronto con CxS storiche serve esclusivamente al test; l'interfaccia esporta sempre CxS vuote. Differenze deliberate: totale generale esteso fino all'ultima riga e prezzo dell'articolo 26794 corretto dai dati origine. Verificati ricalcolo effettivo con LibreOffice, font, dimensioni, allineamenti, bordi, altezze e larghezze esatte rispetto al riferimento XLS.
+```sh
+node tests/test_converter.cjs "/percorso/Canvas-originale.xlsx" "/percorso/New.xlsx"
+python tests/verify_canvas.py "/percorso/Canvas-originale.xlsx" "/percorso/New.xlsx"
+```
 
-La versione autonoma è stata verificata nel browser con rete disabilitata e CSP attiva: caricamento, analisi e download Excel/CSV funzionanti, nessuna richiesta di rete. La prova su un altro Canvas reale resta da eseguire quando sarà fornito.
+Senza allegati, il test Node esegue comunque il caso sintetico. Le librerie per la conversione sono incluse in `vendor/`. Gli allegati del cliente e il foglio convertito restano fuori dal pacchetto.
 
-## Struttura
-
-- `converter.js`: riconoscimento input, associazione articoli, trasformazione, scrittura OOXML e rapporto CSV.
-- `template.js`: modello locale, catalogo di associazione e componenti OOXML per gli stili.
-- `app.js`, `index.html`, `styles.css`: interfaccia italiana accessibile e responsive.
-- `tools/`: ricostruzione modello e pacchetto autonomo.
-- `tests/`: confronti e casi di regressione sui dati forniti.
-
-I testi dei fogli sono trattati come dati, non come codice o istruzioni. I valori testuali vengono scritti in celle stringa; non vengono eseguite macro o formule provenienti dai nomi/descrizioni caricati.
+`converter.js` copia e verifica i dati originali invertendo la mappa delle colonne prima del download. `gifts.js` analizza le condizioni degli omaggi. `app.js` gestisce il caricamento, le segnalazioni e il download.

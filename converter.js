@@ -1,322 +1,462 @@
-/* New Canvas — trasformazione locale. Nessuna richiesta di rete. */
+/* Copia dei valori OOXML e analisi separata degli omaggi, interamente locale. */
 (function (root) {
   'use strict';
+
+  const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
+  const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const ORDER = [18, 3, 7, 5, 6, 15, 16, 17, 1, 2, 4, 8, 9, 10, 11, 12, 13, 14];
+  const WIDTHS = [19, 12, 50, 10, 10, 18, 18, 10, 29, 9, 29, 24, 24, 32, 24, 24, 35, 29];
   const LIMIT = 30 * 1024 * 1024;
-  const MAX_ROWS = 100000;
-  const COLS = 'ABCDEFGHIJKLM'.split('');
-  const empty = value => value === null || value === undefined || value === '';
-  const text = value => empty(value) ? '' : String(value).trim();
-  const code = value => text(value);
-  const normal = value => empty(value) ? null : typeof value === 'string' ? value.trim() : value;
-  const signature = values => JSON.stringify(values.map(normal));
-  const same = (a,b) => signature(a) === signature(b);
-  const xml = value => String(value).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
-  function number(value) {
-    if (empty(value)) return null;
-    if (typeof value === 'number') return Number.isFinite(value) ? value : NaN;
-    let v = String(value).trim().replace(/\s/g,'');
-    if (v.includes(',')) v = v.replace(/\./g,'').replace(',','.');
-    return /^[-+]?\d+(?:\.\d+)?$/.test(v) ? Number(v) : NaN;
-  }
-  function rounded(value) { return Math.round((value + 1e-10) * 100) / 100; }
-  function discount(value) {
-    const v = text(value).toUpperCase();
-    if (v === 'TP' || v === 'SM' || !v) return 0;
-    return v.endsWith('%') ? number(v.slice(0,-1))/100 : number(value);
-  }
-  function readCell(sheet,row,column) {
-    const c = sheet[root.XLSX.utils.encode_cell({r:row,c:column})];
-    if (!c || c.t === 'z' || empty(c.v)) return null;
-    if (c.t === 'e') throw new Error('Il foglio contiene un errore Excel alla riga ' + (row+1) + '. Correggilo prima della conversione.');
-    return c.v;
-  }
-  function sourceRow(sheet,row) { return Array.from({length:18},(_,c) => readCell(sheet,row,c)); }
-  function isItem(s) {
-    return !empty(s[2]) && !empty(s[6]) && (text(s[1]).toUpperCase() === 'I' || (!empty(s[4]) && !empty(s[5])));
-  }
-  function validate(s,row) {
-    const fields = [[4,'pezzi per cartone'],[5,'CxB'],[16,'IVA']];
-    for (const [idx,name] of fields) {
-      const n = number(s[idx]);
-      if (n === null || !Number.isFinite(n) || n < 0 || (idx===16 && n>100)) throw new Error('Riga '+row+': valore '+name+' mancante o non valido.');
+  const XML_LIMIT = 128 * 1024 * 1024;
+  const decoder = new TextDecoder();
+  const encoder = new TextEncoder();
+  const serializer = new XMLSerializer();
+
+  function parse(bytes, label) {
+    if (!bytes) throw new Error('Parte Excel mancante: ' + label + '.');
+    const doc = new DOMParser().parseFromString(decoder.decode(bytes), 'application/xml');
+    if (doc.doctype || doc.getElementsByTagNameNS('*', 'parsererror').length) {
+      throw new Error('XML Excel non valido: ' + label + '.');
     }
-    const d = discount(s[15]);
-    if (!Number.isFinite(d) || d<0 || d>1) throw new Error('Riga '+row+': sconto non riconosciuto. Sono ammessi TP, SM o una percentuale.');
-    const p = number(s[14]);
-    if ((p === null && text(s[15]).toUpperCase() !== 'SM') || (p !== null && (!Number.isFinite(p) || p<0))) throw new Error('Riga '+row+': prezzo origine mancante o non valido.');
-    if (typeof s[17] === 'number' && (!Number.isSafeInteger(s[17]) || s[17]<0)) throw new Error('Riga '+row+': il codice EAN numerico non è integro. Salvalo come testo nel file originale.');
+    return doc;
   }
-  function chooseReference(s,options,used) {
-    let best=null,score=-Infinity;
-    for (const r of options || []) {
-      if (used.has(r.r)) continue;
-      let n = 0;
-      if (same(s,r.source)) n+=1000;
-      if (normal(s[0])===normal(r.source[0])) n+=40;
-      if (normal(s[6])===normal(r.source[6])) n+=30;
-      if (normal(s[17])===normal(r.source[17])) n+=20;
-      if (normal(s[15])===normal(r.source[15])) n+=8;
-      if (normal(s[4])===normal(r.source[4])) n+=2;
-      if (normal(s[5])===normal(r.source[5])) n+=2;
-      if (n>score) { score=n;best=r; }
-    }
-    // Un codice può apparire sia in vendita sia in omaggio: non confondere le due righe.
-    if (best && (text(s[15]).toUpperCase()==='SM') !== (text(best.source[15]).toUpperCase()==='SM')) return null;
-    return best;
+
+  function write(doc) {
+    return encoder.encode('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      serializer.serializeToString(doc.documentElement));
   }
-  function makeProduct(s,row,ref,netMap,grossMap,audit) {
-    const disc = discount(s[15]);
-    const rawPrice = number(s[14]);
-    const vat = number(s[16]);
-    const originalPrice = ref && same([s[14],s[15],s[16]],[ref.source[14],ref.source[15],ref.source[16]]);
-    const originalDescription = ref && same(s.slice(6,11),ref.source.slice(6,11));
-    const metadataSame = ref && same(s,ref.source);
-    let net=null,gross=null,pricing='standard';
-    if (originalPrice && !empty(ref.values[7]) && (rawPrice!==null || metadataSame)) {
-      net=number(ref.values[7]);gross=number(ref.values[8]);pricing='campione';
-    } else if (rawPrice !== null) {
-      const key=JSON.stringify([rawPrice,disc]);
-      net=netMap.has(key) ? netMap.get(key) : rounded(rawPrice*(1-disc));
-      const gkey=JSON.stringify([net,vat]);
-      gross=grossMap.has(gkey) ? grossMap.get(gkey) : rounded(net*(1+vat/100));
-      pricing=netMap.has(key) && grossMap.has(gkey) ? 'arrotondamento campione' : 'standard';
-    }
-    // Nel campione questo articolo contiene un evidente errore di battitura (224,45).
-    if (code(s[2])==='26794' && rawPrice!==null && net!==null && Math.abs(net-rawPrice*(1-disc))>0.02) {
-      net=rounded(rawPrice*(1-disc));gross=rounded(net*(1+vat/100));pricing='prezzo origine';
-      audit.push({type:'prezzo corretto',sourceRow:row,code:code(s[2]),description:text(s[6]),detail:'Il campione riportava 224,45; usato il prezzo origine '+net+'.'});
-    }
-    const suffix=extraDescription(s)+(empty(s[10])?'':(extraDescription(s)?' ':'')+text(s[10]));
-    let description=originalDescription ? ref.values[5] : text(s[6])+(suffix?'    '+suffix:'');
-    if (!ref && text(s[15]).toUpperCase()==='SM' && !/OMAGGIO/i.test(description)) description='IN OMAGGIO '+description;
-    const sourceFlag=/novit/i.test(text(s[12]))?'NOVITA':/promo/i.test(text(s[12]))?'PROMO':'';
-    const flag=metadataSame ? ref.values[6] : sourceFlag;
-    const variance=metadataSame ? ref.values[9] : '';
-    const values=['',empty(s[17])?'':String(s[17]),code(s[2]),'',number(s[4]),description,flag||'',net,gross,variance||'','',number(s[5]),0];
-    const p={code:code(s[2]),ean:values[1],description,units:values[4],net,gross,vat,discount:disc,sourceRow:row,source:s,reference:ref,category:ref?ref.category:text(s[0]),values,pricing};
-    if (!ref) audit.push({type:'articolo nuovo',sourceRow:row,code:p.code,description,detail:'Non presente nel campione; dati origine e stile standard. Categoria: '+p.category});
-    if (ref && !metadataSame && (!empty(ref.values[6]) || !empty(ref.values[9]))) audit.push({type:'annotazioni da rivedere',sourceRow:row,code:p.code,description,detail:'Dati cambiati: etichette/Varianza manuali del campione non riprese.'});
-    if (net===null) audit.push({type:'prezzo mancante',sourceRow:row,code:p.code,description,detail:'Omaggio senza prezzo: H e I lasciate vuote; il suo totale è zero finché non viene inserito un prezzo.'});
-    if (text(s[15]).toUpperCase()==='SM' && originalPrice && net!==null) audit.push({type:'prezzo omaggio dal campione',sourceRow:row,code:p.code,description,detail:'Il prezzo non è nel file origine; è il valore storico del modello da verificare.'});
-    if (pricing==='standard' && net!==null) audit.push({type:'arrotondamento standard',sourceRow:row,code:p.code,description,detail:'Nuova combinazione di prezzo/sconto/IVA: arrotondamento commerciale a 2 decimali.'});
-    return p;
+
+  const children = (parent, name) => parent ? Array.from(parent.children).filter(el => el.localName === name) : [];
+  const child = (parent, name) => children(parent, name)[0];
+  const firstText = (parent, name) => child(parent, name)?.textContent;
+  const hasValue = cell => cell && (child(cell, 'v') || child(cell, 'is'));
+
+  function add(parent, name, attrs = {}) {
+    const node = parent.ownerDocument.createElementNS(parent.namespaceURI, name);
+    for (const [key, val] of Object.entries(attrs)) node.setAttribute(key, val);
+    parent.appendChild(node);
+    return node;
   }
-  function extraDescription(s) {
-    return [s[7],s[8],s[9]].filter(v=>!empty(v)).map(text).join(' ');
+
+  function relationships(files, part) {
+    const i = part.lastIndexOf('/') + 1;
+    const directory = part.slice(0, i);
+    const path = directory + '_rels/' + part.slice(i) + '.rels';
+    return files[path] ? parse(files[path], path).documentElement : null;
   }
-  async function analyze(buffer,filename) {
-    if (!root.XLSX || !root.fflate || !root.CANVAS_MODEL) throw new Error('File del programma mancanti: estrai tutto lo ZIP nella stessa cartella.');
-    const bytes=buffer instanceof Uint8Array?buffer:new Uint8Array(buffer);
-    if (!bytes.length || bytes.length>LIMIT) throw new Error('Scegli un Excel non vuoto, fino a 30 MB.');
-    const zip=bytes[0]===0x50 && bytes[1]===0x4b;
-    const ole=bytes[0]===0xd0 && bytes[1]===0xcf && bytes[2]===0x11 && bytes[3]===0xe0;
-    if (!zip && !ole) throw new Error('Il file non è un Excel .xlsx o .xls valido.');
-    let book;
-    try { book=root.XLSX.read(bytes,{type:'array',cellFormula:true,cellStyles:false,cellDates:false}); }
-    catch (_) { throw new Error('Impossibile leggere l’Excel. Controlla che non sia danneggiato o protetto da password.'); }
-    const sheets=[];
-    for (const name of book.SheetNames) {
-      const sheet=book.Sheets[name];
-      if (!sheet['!ref']) continue;
-      const range=root.XLSX.utils.decode_range(sheet['!ref']);
-      if (range.e.r>=MAX_ROWS) throw new Error('Il foglio '+name+' supera le 100.000 righe. Riduci l’area utilizzata prima di riprovare.');
-      if (range.e.c<17) continue;
-      const items=[],notes=[],compositions=[];
-      let footer=0,parentItem=null;
-      for (let r=range.s.r;r<=range.e.r;r++) {
-        const s=sourceRow(sheet,r);
-        if (isItem(s)) { validate(s,r+1);parentItem={source:s,sourceRow:r+1};items.push(parentItem); }
-        else if (!empty(s[2]) && !empty(s[6])) footer++;
-        else if (!empty(s[6]) && empty(s[2])) notes.push({source:s,sourceRow:r+1});
-        else if (empty(s[2]) && (!empty(s[8]) || !empty(s[9])) && parentItem && text(s[0])===text(parentItem.source[0])) compositions.push({source:s,sourceRow:r+1,parentSourceRow:parentItem.sourceRow});
-      }
-      if (items.length) sheets.push({name,sheet,items,notes,compositions,footer});
-    }
-    if (!sheets.length) throw new Error('Non riconosco il Canvas originale. Servono le colonne A–R del formato ricevuto: codice in C, pezzi in E, CxB in F, descrizione in G, prezzo in O, sconto in P, IVA in Q ed EAN in R. Carica l’originale, non un file New già lavorato.');
-    if (sheets.length>1) throw new Error('Ci sono più fogli con articoli compatibili. Salva il Canvas da lavorare in un file con un solo foglio dati.');
-    const input=sheets[0],m=root.CANVAS_MODEL,audit=[],warnings=[];
-    const refs=m.rows.filter(r=>r.kind==='product');
-    const byCode=new Map(),categoryTargets=new Map(),categoryStyles=new Map();
-    for (const r of refs) {
-      const key=code(r.source[2]);
-      if (!byCode.has(key)) byCode.set(key,[]);
-      byCode.get(key).push(r);
-      const a=text(r.source[0]);
-      if (!categoryTargets.has(a)) categoryTargets.set(a,new Set());
-      categoryTargets.get(a).add(r.category);
-    }
-    for (const r of m.rows) if(r.kind==='category') categoryStyles.set(r.category || text(r.values[0]),r);
-    const netMap=new Map((m.netLookup||[]).map(([p,d,n])=>[JSON.stringify([p,d]),n]));
-    const grossMap=new Map((m.grossLookup||[]).map(([p,v,n])=>[JSON.stringify([p,v]),n]));
-    const used=new Set(),byReference=new Map(),unknown=[],excluded=[];
-    for (const item of input.items) {
-      const s=item.source;
-      const omit=(m.excluded||[]).find(e=>same(e.source,s));
-      if (omit) {
-        excluded.push(item);
-        audit.push({type:'riga accorpata/esclusa',sourceRow:item.sourceRow,code:code(s[2]),description:text(s[6]),detail:omit.reason||'Esclusione identica al modello campione.'});
-        continue;
-      }
-      const ref=chooseReference(s,byCode.get(code(s[2])),used);
-      if (ref) used.add(ref.r);
-      const p=makeProduct(s,item.sourceRow,ref,netMap,grossMap,audit);
-      if (ref) byReference.set(ref.r,p);
-      else {
-        const target=categoryTargets.get(text(s[0]));
-        if (target && target.size===1) p.category=Array.from(target)[0];
-        else p.category=text(s[0])||'ARTICOLI DA CLASSIFICARE';
-        unknown.push(p);
+
+  function related(rels, part, type, id) {
+    const rel = rels && children(rels, 'Relationship').find(r =>
+      r.getAttribute('Type') === REL + '/' + type && (!id || r.getAttribute('Id') === id));
+    if (!rel || rel.getAttribute('TargetMode') === 'External') return null;
+    const target = rel.getAttribute('Target');
+    if (!target || target.includes('\\')) throw new Error('Percorso interno Excel non valido.');
+    const base = part.slice(0, part.lastIndexOf('/') + 1);
+    const bits = [];
+    for (const segment of (target.startsWith('/') ? target : base + target).split('/')) {
+      if (segment === '..') {
+        if (!bits.length) throw new Error('Percorso interno Excel non valido.');
+        bits.pop();
+      } else if (segment && segment !== '.') {
+        bits.push(segment);
       }
     }
-    if (!byReference.size && !unknown.length) throw new Error('Il file non contiene articoli da esportare.');
-    const generic=m.rows.find(r=>r.r===4)||refs[0];
-    const categoryGeneric=m.rows.find(r=>r.kind==='category'&&r.r!==2)||m.rows.find(r=>r.kind==='category');
-    const blocks=[];
-    let block=null;
-    for (const r of m.rows) {
-      if (r.kind==='header') continue;
-      if (r.kind==='category') {
-        block={category:r.category||text(r.values[0]),header:r,rows:[],products:[]};blocks.push(block);
-      } else if (block) block.rows.push(r);
-    }
-    const extraByCategory=new Map();
-    for (const p of unknown) {
-      if (!extraByCategory.has(p.category)) extraByCategory.set(p.category,[]);
-      extraByCategory.get(p.category).push(p);
-    }
-    const rows=[{...m.rows.find(r=>r.kind==='header'),values:m.rows.find(r=>r.kind==='header').values.slice()}];
-    const products=[],categories=[];
-    function pushProduct(p,style) {
-      rows.push({kind:'product',styles:style.styles,attrs:style.attrs,values:p.values,product:p});products.push(p);
-    }
-    const usedNotes=new Set();
-    for (const b of blocks) {
-      const selected=b.rows.filter(r=>byReference.has(r.r));
-      const extra=extraByCategory.get(b.category)||[];
-      if (!selected.length && !extra.length) continue;
-      categories.push(b.category);
-      rows.push({...b.header,values:b.header.values.slice()});
-      let detailParent=null,detailIndex=0;
-      for (const r of b.rows) {
-        if (r.kind==='product') {
-          detailParent=r;detailIndex=0;
-          const p=byReference.get(r.r);if(p)pushProduct(p,r);
-        } else if (r.kind==='detail') {
-          // Riprende le note campione solo se nel gruppo rimangono i dati origine corrispondenti.
-          const body=text(r.values[5]);
-          const isCondition=/^ACQUISTANDO/i.test(body);
-          const parent=detailParent&&byReference.get(detailParent.r);
-          const referenceDetails=(m.sourceDetails||[]).filter(d=>d.kind==='composition'&&detailParent&&d.parentSourceRow===detailParent.sourceRow);
-          const currentDetails=parent?input.compositions.filter(d=>d.parentSourceRow===parent.sourceRow):[];
-          const baseline=referenceDetails[detailIndex];
-          const current=currentDetails[detailIndex];
-          const valid=isCondition ? input.notes.some(n=>text(n.source[6])===body && selected.some(x=>text(x.source[0])===text(n.source[0]))) : Boolean(parent && baseline && current && same(baseline.source,current.source));
-          if (valid) {
-            rows.push({...r,values:r.values.slice()});
-            if(isCondition)for(const n of input.notes)if(text(n.source[6])===body&&selected.some(x=>text(x.source[0])===text(n.source[0])))usedNotes.add(n.sourceRow);
-          }
-          if(!isCondition)detailIndex++;
-        } else if (r.kind==='blank') rows.push({...r,values:r.values.slice()});
-      }
-      for(const p of extra)pushProduct(p,generic);
-      extraByCategory.delete(b.category);
-    }
-    for (const [category,ps] of extraByCategory) {
-      categories.push(category);
-      const header=categoryStyles.get(category)||categoryGeneric;
-      rows.push({kind:'category',styles:header.styles,attrs:header.attrs,values:[' '+category,'','','','','','','','','','','','']});
-      for(const p of ps)pushProduct(p,generic);
-    }
-    // Composizioni nuove o modificate: usa le righe caricate, mai quelle storiche.
-    for(const p of products) {
-      const current=input.compositions.filter(d=>d.parentSourceRow===p.sourceRow);
-      const baseline=p.reference?(m.sourceDetails||[]).filter(d=>d.kind==='composition'&&d.parentSourceRow===p.reference.sourceRow):[];
-      if(!current.length || (baseline.length===current.length && current.every((d,i)=>same(d.source,baseline[i].source))))continue;
-      let insertion=rows.findIndex(r=>r.product===p)+1;
-      // Le righe base uguali sono già state inserite; sostituire l'intera composizione evita doppioni.
-      const rowTemplates=m.rows.filter(r=>r.kind==='detail' && r.parentR===p.reference?.r);
-      while(rows[insertion]&&rows[insertion].kind==='detail'&&!/^ACQUISTANDO/i.test(text(rows[insertion].values[5])))rows.splice(insertion,1);
-      for(let i=0;i<current.length;i++) {
-        const d=current[i],style=rowTemplates[i]||m.rows.find(r=>r.kind==='detail')||generic;
-        const values=['',empty(d.source[17])?'':String(d.source[17]),'','','','  '+extraDescription(d.source),'','','','','','',''];
-        rows.splice(insertion++,0,{kind:'detail',styles:style.styles,attrs:style.attrs,values});
-        audit.push({type:'composizione aggiornata',sourceRow:d.sourceRow,code:p.code,description:p.description,detail:values[5]});
-      }
-    }
-    for (const n of input.notes) {
-      if (usedNotes.has(n.sourceRow)) continue;
-      // La nota ELVIVE non esiste nel risultato di riferimento; le altre note nuove sono esposte nel controllo.
-      audit.push({type:'nota origine non esportata',sourceRow:n.sourceRow,code:'',description:text(n.source[0]),detail:text(n.source[6])});
-    }
-    if (rows.length<3 || !products.length) throw new Error('Nessun articolo esportabile.');
-    const missed=refs.filter(r=>!used.has(r.r)).length;
-    if(unknown.length)warnings.push(unknown.length+' articoli non presenti nel campione: inclusi senza eliminarli, con stile standard. Controlla le categorie nel dettaglio delle trasformazioni.');
-    const changedMetadata=audit.filter(a=>a.type==='annotazioni da rivedere').length;
-    if(changedMetadata)warnings.push(changedMetadata+' articoli hanno dati cambiati: PROMO/NOVITA e Varianza manuali del campione non sono state riprese.');
-    const missing=audit.filter(a=>a.type==='prezzo mancante');
-    if(missing.length)warnings.push(missing.length+' omaggi non hanno un prezzo: H e I restano vuote (codici '+missing.map(p=>p.code).slice(0,8).join(', ')+').');
-    const gifts=audit.filter(a=>a.type==='prezzo omaggio dal campione').length;
-    if(gifts)warnings.push(gifts+' prezzi degli omaggi provengono dal campione e richiedono verifica: non sono presenti nell’originale.');
-    if(audit.some(a=>a.type==='prezzo corretto'))warnings.push('Codice 26794: usato il prezzo origine 22,45 al posto di 224,45 presente nel campione.');
-    const fresh=audit.filter(a=>a.type==='arrotondamento standard').length;
-    if(fresh)warnings.push(fresh+' combinazioni nuove di prezzo/sconto/IVA: usato arrotondamento commerciale a 2 decimali. Gli arrotondamenti già osservati nel campione vengono mantenuti.');
-    if(excluded.length)warnings.push(excluded.length+' righe di omaggio accorpate/escluse come nel campione. Il dettaglio indica quali.');
-    const notes=audit.filter(a=>a.type==='nota origine non esportata').length;
-    if(notes)warnings.push('Note commerciali non presenti nel modello: '+notes+'. Sono riportate nel dettaglio delle trasformazioni.');
-    const compositions=audit.filter(a=>a.type==='composizione aggiornata').length;
-    if(compositions)warnings.push('Righe di composizione nuove o modificate: '+compositions+'. Usati i dati caricati; le annotazioni manuali del campione non sono state copiate.');
-    if(products.some(p=>!empty(p.values[6])||!empty(p.values[9])))warnings.push('PROMO/NOVITA e Varianza sono annotazioni manuali del campione: conservate solo per righe con dati invariati, da verificare per il nuovo periodo.');
-    audit.unshift({type:'riepilogo',sourceRow:'',code:'',description:filename||'Canvas',detail:input.items.length+' articoli origine; '+products.length+' esportati; '+excluded.length+' righe accorpate/escluse; '+missed+' righe campione assenti nel nuovo file. CxS vuote. Totale generale esteso a tutti gli articoli.'});
-    return {filename:filename||'Canvas',sheetName:input.name,products,rows,categories,warnings,audit,stats:{sourceProducts:input.items.length,outputProducts:products.length,categoryCount:categories.length,excludedProducts:excluded.length,unknownProducts:unknown.length,absentReferenceProducts:missed,footerRows:input.footer},preview:products.slice(0,8)};
+    return bits.join('/');
   }
-  function rowXML(row,index,totalStyle,lastRow) {
-    const attrs={...(row.attrs||{}),r:String(index)};
-    delete attrs.spans;
-    let out='<row'+Object.entries(attrs).map(([k,v])=>' '+k+'="'+xml(v)+'"').join('')+'>';
-    for(let col=0;col<13;col++) {
-      const address=COLS[col]+index;
-      const style=index===2&&col===12?totalStyle:row.styles[col];
-      const start='<c r="'+address+'" s="'+(style||0)+'"';
-      if(col===12&&(row.kind==='product'||index===2)) {
-        out+=start+' t="n"><f>'+(index===2?'SUM(M3:M'+lastRow+')':'D'+index+'*E'+index+'*H'+index)+'</f><v>0</v></c>';continue;
+
+  function bounds(sheet) {
+    const dimension = child(sheet, 'dimension')?.getAttribute('ref') || 'A1';
+    const end = dimension.split(':').at(-1);
+    const match = /^([A-Z]{1,3})([1-9]\d*)$/.exec(end);
+    if (!match) throw new Error('Area utilizzata del Canvas non valida.');
+    return {rows: Number(match[2]), cols: root.XLSX.utils.decode_col(match[1]) + 1};
+  }
+
+  function address(column, row) {
+    return root.XLSX.utils.encode_col(column - 1) + row;
+  }
+
+  function inputCells(sheet, dimensions) {
+    const sheetData = child(sheet, 'sheetData');
+    if (!sheetData) throw new Error('Area dati Excel mancante.');
+    const rows = new Map();
+    let previousRow = 0;
+    for (const row of children(sheetData, 'row')) {
+      const rowNumber = Number(row.getAttribute('r') || previousRow + 1);
+      if (!Number.isInteger(rowNumber) || rowNumber <= previousRow || rowNumber > 1048576) {
+        throw new Error('Numerazione delle righe Excel non valida.');
       }
-      const v=row.values[col];
-      if(empty(v)) {out+=start+'/>';continue;}
-      if(typeof v==='number' && Number.isFinite(v))out+=start+' t="n"><v>'+v+'</v></c>';
-      else out+=start+' t="inlineStr"><is><t xml:space="preserve">'+xml(v)+'</t></is></c>';
+      previousRow = rowNumber;
+      const cells = new Map();
+      let previousCol = 0;
+      for (const cell of children(row, 'c')) {
+        const ref = cell.getAttribute('r') || address(previousCol + 1, rowNumber);
+        const match = /^([A-Z]{1,3})([1-9]\d*)$/.exec(ref);
+        if (!match || Number(match[2]) !== rowNumber) throw new Error('Indirizzo Excel non valido: ' + ref + '.');
+        const col = root.XLSX.utils.decode_col(match[1]) + 1;
+        if (col > 16384 || cells.has(col)) throw new Error('Indirizzo Excel non valido o duplicato: ' + ref + '.');
+        previousCol = col;
+        dimensions.cols = Math.max(dimensions.cols, col);
+        cells.set(col, cell);
+      }
+      rows.set(rowNumber, {row, cells});
+      dimensions.rows = Math.max(dimensions.rows, rowNumber);
     }
-    return out+'</row>';
+    return rows;
   }
-  async function generate(analysis,options) {
-    if(!analysis || !Array.isArray(analysis.rows) || !analysis.products.length)throw new Error('Carica e analizza prima il Canvas originale.');
-    const model=root.CANVAS_MODEL;
-    const decoded=Uint8Array.from(root.atob(model.templateZip),c=>c.charCodeAt(0));
-    const files=root.fflate.unzipSync(decoded);
-    const decoder=new TextDecoder(),encoder=new TextEncoder();
-    let sheet=decoder.decode(files['xl/worksheets/sheet1.xml']);
-    const totalStyle=model.rows.find(r=>r.r===2).styles[12];
-    const stock=options&&options.stockMode==='reference';
-    const body=analysis.rows.map((r,i)=> {
-      if(r.kind==='product') {
-        const values=r.values.slice();
-        values[10]=stock&&r.product.reference?r.product.reference.values[10]:'';
-        return rowXML({...r,values},i+1,totalStyle,analysis.rows.length);
+
+  function styleFactory(styles) {
+    const styleSheet = styles.documentElement;
+    const fonts = child(styleSheet, 'fonts');
+    const fills = child(styleSheet, 'fills');
+    const borders = child(styleSheet, 'borders');
+    const xfs = child(styleSheet, 'cellXfs');
+    const originals = children(xfs, 'xf');
+    let numFmts = child(styleSheet, 'numFmts');
+    if (!numFmts) {
+      numFmts = add(styleSheet, 'numFmts', {count: 0});
+      styleSheet.insertBefore(numFmts, styleSheet.firstChild);
+    }
+    const formats = new Map(children(numFmts, 'numFmt').map(el =>
+      [Number(el.getAttribute('numFmtId')), el.getAttribute('formatCode')]));
+    const formatIds = new Map(Array.from(formats, ([id, code]) => [code, id]));
+    let nextNumFmt = Math.max(163, ...formats.keys()) + 1;
+
+    function append(parent, tag, attrs) {
+      const index = children(parent, tag).length;
+      const node = add(parent, tag, attrs);
+      parent.setAttribute('count', index + 1);
+      return [index, node];
+    }
+
+    function font(color, size, bold) {
+      const [id, node] = append(fonts, 'font');
+      if (bold) add(node, 'b');
+      add(node, 'sz', {val: size});
+      add(node, 'color', {rgb: 'FF' + color});
+      add(node, 'name', {val: 'Calibri'});
+      add(node, 'family', {val: 2});
+      return id;
+    }
+
+    function fill(color) {
+      const [id, node] = append(fills, 'fill');
+      const pattern = add(node, 'patternFill', {patternType: 'solid'});
+      add(pattern, 'fgColor', {rgb: 'FF' + color});
+      add(pattern, 'bgColor', {indexed: 64});
+      return id;
+    }
+
+    const palette = {
+      text: font('203046', 10, false),
+      code: font('003366', 10, true),
+      ean: font('626C78', 10, false),
+      price: font('0066CC', 10, true),
+      heading: font('A21D23', 13, true),
+      notes: font('243A4D', 10, true),
+      giftsHeader: font('FFFFFF', 10, true)
+    };
+    const colors = {
+      price: fill('EAF9FC'),
+      heading: fill('FFF8CA'),
+      notes: fill('FFFCE6'),
+      giftsHeader: fill('173B5E')
+    };
+    const [border, lines] = append(borders, 'border');
+    for (const edge of ['left', 'right', 'top', 'bottom']) {
+      add(add(lines, edge, {style: 'thin'}), 'color', {rgb: 'FFD7DFE7'});
+    }
+    add(lines, 'diagonal');
+    const cache = new Map();
+
+    function numberFormat(original, column, cell) {
+      if (!cell || !['n', null].includes(cell.getAttribute('t')) || !firstText(cell, 'v')) return original;
+      const fmt = formats.get(original) ?? root.XLSX.SSF._table[original] ?? '';
+      const value = Number(firstText(cell, 'v'));
+      if ([3, 18].includes(column) && original === 0 && Number.isInteger(value)) return 1;
+      if ([3, 18].includes(column)) return original;
+      const fixed = /^(0(?:\.0+)?)(%?)$/.exec(fmt);
+      if (!fixed) return original;
+      const [, mask, percent] = fixed;
+      if (mask === '0' && !percent && /^-?\d+$/.test(firstText(cell, 'v'))) return original;
+      if (value !== 0 && Math.abs(value) < 1e-14 && !percent) return 0;
+      const expanded = value !== 0 && Math.abs(value) < 1e-14
+        ? '0.##############E+00%'
+        : mask + (mask.includes('.') ? '' : '.') + '#'.repeat(15) + percent;
+      if (!formatIds.has(expanded)) {
+        add(numFmts, 'numFmt', {numFmtId: nextNumFmt, formatCode: expanded});
+        numFmts.setAttribute('count', children(numFmts, 'numFmt').length);
+        formatIds.set(expanded, nextNumFmt++);
       }
-      return rowXML(r,i+1,totalStyle,analysis.rows.length);
-    }).join('');
-    sheet=sheet.replace(/<sheetData(?:\s[^>]*)?\s*\/>|<sheetData(?:\s[^>]*)?>[\s\S]*?<\/sheetData>/,'<sheetData>'+body+'</sheetData>').replace(/<dimension\b[^>]*\/>/,'<dimension ref="A1:M'+analysis.rows.length+'"/>');
-    files['xl/worksheets/sheet1.xml']=encoder.encode(sheet);
-    let wb=decoder.decode(files['xl/workbook.xml']);
-    wb=wb.replace(/<calcPr\b[^>]*\/>/,'<calcPr calcMode="auto" fullCalcOnLoad="1" forceFullCalc="1"/>');
-    wb=wb.replace(/<definedNames>[\s\S]*?<\/definedNames>/,'<definedNames><definedName localSheetId="0" name="_xlnm.Print_Area">CANVAS!$A$3:$M$'+analysis.rows.length+'</definedName><definedName localSheetId="0" name="_xlnm.Print_Titles">CANVAS!$1:$1</definedName></definedNames>');
-    files['xl/workbook.xml']=encoder.encode(wb);
-    return root.fflate.zipSync(files,{level:6});
+      return formatIds.get(expanded);
+    }
+
+    return (kind, cell, originalColumn, wrap = false) => {
+      const original = originals[Number(cell?.getAttribute('s') || 0)];
+      if (!original) throw new Error('Riferimento a stile Excel non valido.');
+      const numFmtId = numberFormat(Number(original.getAttribute('numFmtId') || 0), originalColumn, cell);
+      const key = kind + ':' + numFmtId + ':' + wrap;
+      if (!cache.has(key)) {
+        const [id, style] = append(xfs, 'xf', {
+          numFmtId, fontId: palette[kind] ?? palette.text, fillId: colors[kind] ?? 0, borderId: border, xfId: 0,
+          applyNumberFormat: 1, applyFont: 1, applyFill: 1, applyBorder: 1, applyAlignment: 1
+        });
+        add(style, 'alignment', {vertical: 'center', wrapText: wrap ? 1 : 0});
+        cache.set(key, id);
+      }
+      return cache.get(key);
+    };
   }
-  function reportCSV(analysis) {
-    const quote=v=>'"'+String(v??'').replace(/"/g,'""')+'"';
-    const lines=[['Tipo','Riga origine','Codice','Descrizione','Dettaglio'],...analysis.audit.map(a=>[a.type,a.sourceRow,a.code,a.description,a.detail])];
-    // Apostrofo iniziale nei campi testuali per evitare formule quando il CSV viene aperto in Excel.
-    return '\ufeff'+lines.map(row=>row.map(v=>quote(typeof v==='string'&&/^[=+\-@\t\r]/.test(v)?"'"+v:v)).join(';')).join('\r\n');
+
+  function setColumns(sheet, widths) {
+    const cols = add(sheet, 'cols');
+    sheet.insertBefore(cols, child(sheet, 'sheetData'));
+    widths.forEach((width, index) => add(cols, 'col', {
+      min: index + 1, max: index + 1, width, customWidth: 1
+    }));
   }
-  root.CanvasConverter=Object.freeze({analyze,generate,reportCSV});
-})(typeof window!=='undefined'?window:globalThis);
+
+  function view(sheet, freeze) {
+    child(sheet, 'sheetViews')?.remove();
+    const views = add(sheet, 'sheetViews');
+    sheet.insertBefore(views, child(sheet, 'sheetFormatPr') || child(sheet, 'cols') || child(sheet, 'sheetData'));
+    const sheetView = add(views, 'sheetView', {workbookViewId: 0});
+    if (freeze) {
+      add(sheetView, 'pane', freeze);
+      add(sheetView, 'selection', {pane: freeze.activePane, activeCell: freeze.topLeftCell, sqref: freeze.topLeftCell});
+    }
+  }
+
+  function kindFor(column, line) {
+    if (line === 'heading' || line === 'notes') return line;
+    if (column === 18) return 'ean';
+    if (column === 3) return 'code';
+    if ([15, 16, 17].includes(column)) return 'price';
+    return 'text';
+  }
+
+  function rawValue(cell) {
+    return cell.getAttribute('t') + '|' + Array.from(cell.children)
+      .filter(el => el.localName !== 'f').map(el => serializer.serializeToString(el)).join('');
+  }
+
+  function verify(sourceRows, dest, columns, dimensions, expected) {
+    const outputDims = bounds(dest);
+    const outputRows = inputCells(dest, outputDims);
+    if (outputRows.size !== sourceRows.size || outputDims.rows !== dimensions.rows ||
+        outputDims.cols !== Math.max(dimensions.cols, ORDER.length)) {
+      throw new Error('Controllo di integrità: è cambiata l’area del Canvas.');
+    }
+    let count = 0;
+    for (const [rowNumber, {cells}] of sourceRows) {
+      const output = outputRows.get(rowNumber)?.cells;
+      if (!output || output.size !== cells.size) throw new Error('Controllo di integrità: riga ' + rowNumber + '.');
+      for (const [column, source] of cells) {
+        const moved = output.get(columns[column] ?? column);
+        if (!moved || rawValue(source) !== rawValue(moved)) {
+          throw new Error('Controllo di integrità: cella ' + address(column, rowNumber) + '.');
+        }
+        if (hasValue(moved)) count++;
+      }
+    }
+    if (count !== expected) throw new Error('Controllo di integrità: numero di valori diverso.');
+  }
+
+  function wrappedLines(value, width) {
+    if (typeof value !== 'string') return 1;
+    return value.split(/\r\n|\n|\r/).reduce((total, line) =>
+      total + Math.max(1, Math.ceil(line.length / (width * 0.9))), 0);
+  }
+
+  function makeCanvas(source, data, dimensions, values, styles, anomalies) {
+    const doc = document.implementation.createDocument(NS, 'worksheet');
+    const sheet = doc.documentElement;
+    add(sheet, 'dimension', {ref: 'A1:' + address(Math.max(dimensions.cols, ORDER.length), dimensions.rows)});
+    const format = add(sheet, 'sheetFormatPr', {defaultRowHeight: 15});
+    if (child(source, 'sheetFormatPr')?.hasAttribute('defaultColWidth')) {
+      format.setAttribute('defaultColWidth', child(source, 'sheetFormatPr').getAttribute('defaultColWidth'));
+    }
+    const sheetData = add(sheet, 'sheetData');
+    view(sheet, {xSplit: 2, topLeftCell: 'C1', activePane: 'topRight', state: 'frozen'});
+    const widths = [...WIDTHS, ...Array(Math.max(0, dimensions.cols - WIDTHS.length)).fill(24)];
+    setColumns(sheet, widths);
+    const columns = [];
+    ORDER.forEach((column, i) => { columns[column] = i + 1; });
+
+    let count = 0;
+    for (const [rowNumber, {row, cells}] of data) {
+      const rowOut = add(sheetData, 'row', {r: rowNumber});
+      const heading = !hasValue(cells.get(3)) && (hasValue(cells.get(4)) || hasValue(cells.get(10)));
+      const note = !hasValue(cells.get(3)) && hasValue(cells.get(7));
+      const line = heading ? 'heading' : note ? 'notes' : 'body';
+      let height = Math.max(Number(row.getAttribute('ht')) || 0, heading ? 20 : note ? 25 : 15);
+      rowOut.setAttribute('customHeight', 1);
+      const ordered = Array.from(cells).sort(([a], [b]) => (columns[a] ?? a) - (columns[b] ?? b));
+      for (const [column, cell] of ordered) {
+        const originalRef = address(column, rowNumber);
+        const type = cell.getAttribute('t');
+        const formula = child(cell, 'f');
+        if (formula && !hasValue(cell)) {
+          throw new Error('La formula in ' + originalRef + ' non ha un risultato salvato. Apri e salva il Canvas in Excel prima di riprovare.');
+        }
+        if (formula && firstText(cell, 'v') === '' && type !== 'str') {
+          throw new Error('La formula in ' + originalRef + ' non ha un risultato salvato.');
+        }
+        if (formula) anomalies.push(originalRef + ': copiato il risultato salvato della formula.');
+        if (type === 'e') anomalies.push(originalRef + ': errore Excel già presente nell’originale, copiato invariato.');
+        if ([3, 18].includes(column) && (type === 'n' || type === null) && hasValue(cell) &&
+            Math.abs(Number(firstText(cell, 'v'))) >= 1e15) {
+          anomalies.push(originalRef + ': identificativo numerico di almeno 16 cifre, verifica la precisione nel file madre.');
+        }
+        if (cell.hasAttribute('vm') || cell.hasAttribute('cm')) {
+          throw new Error('La cella ' + originalRef + ' usa un tipo di dato Excel avanzato non supportato.');
+        }
+        const dest = doc.importNode(cell, true);
+        const outputCol = columns[column] ?? column;
+        const lines = wrappedLines(values[rowNumber - 1]?.[column - 1], widths[outputCol - 1]);
+        const wrap = lines > 1;
+        if (wrap) height = Math.max(height, (heading ? 18 : 14) * lines + 3);
+        dest.setAttribute('r', address(outputCol, rowNumber));
+        dest.setAttribute('s', styles(kindFor(column, line), cell, column, wrap));
+        child(dest, 'f')?.remove();
+        rowOut.appendChild(dest);
+        if (hasValue(cell)) count++;
+      }
+      rowOut.setAttribute('ht', Math.min(409, height));
+    }
+    const bytes = write(doc);
+    verify(data, parse(bytes, 'CANVAS').documentElement, columns, dimensions, count);
+    return {bytes, count};
+  }
+
+  function giftStyles(bytes, styles) {
+    const doc = parse(bytes, 'OMAGGI');
+    const sheet = doc.documentElement;
+    view(sheet, {ySplit: 1, topLeftCell: 'A2', activePane: 'bottomLeft', state: 'frozen'});
+    const sheetData = child(sheet, 'sheetData');
+    const width = bounds(sheet).cols;
+    setColumns(sheet, Array.from({length: width}, (_, i) =>
+      [31, 51, 15, 17, 33, 17, 41, 15, 16, 29, 46, 47, 49][i] ?? 28));
+    for (const row of children(sheetData, 'row')) {
+      const header = row.getAttribute('r') === '1';
+      row.setAttribute('ht', header ? 31 : 48);
+      row.setAttribute('customHeight', 1);
+      const style = styles(header ? 'giftsHeader' : 'giftsBody', null, null, true);
+      for (const cell of children(row, 'c')) cell.setAttribute('s', style);
+    }
+    return write(doc);
+  }
+
+  function addSharedStrings(out, strings) {
+    const path = 'xl/sharedStrings.xml';
+    const relPath = 'xl/_rels/workbook.xml.rels';
+    const rels = parse(out[relPath], relPath);
+    const used = new Set(children(rels.documentElement, 'Relationship').map(r => r.getAttribute('Id')));
+    let id = 1;
+    while (used.has('rId' + id)) id++;
+    add(rels.documentElement, 'Relationship', {Id: 'rId' + id, Type: REL + '/sharedStrings', Target: 'sharedStrings.xml'});
+    out[relPath] = write(rels);
+
+    const types = parse(out['[Content_Types].xml'], '[Content_Types].xml');
+    add(types.documentElement, 'Override', {
+      PartName: '/' + path,
+      ContentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml'
+    });
+    out['[Content_Types].xml'] = write(types);
+    out[path] = strings;
+  }
+
+  function openSource(bytes) {
+    let expanded = 0;
+    const files = root.fflate.unzipSync(bytes, {filter: entry => {
+      expanded += entry.originalSize;
+      if (expanded > XML_LIMIT) throw new Error('Il contenuto decompresso supera 128 MB.');
+      return true;
+    }});
+    const bookPath = related(parse(files['_rels/.rels'], '_rels/.rels').documentElement, '', 'officeDocument');
+    const book = parse(files[bookPath], 'cartella di lavoro').documentElement;
+    if (book.namespaceURI !== NS) throw new Error('Carica il formato standard Excel .xlsx del Canvas.');
+    const tabs = children(child(book, 'sheets'), 'sheet');
+    if (tabs.length !== 1) throw new Error('Il Canvas deve contenere un solo foglio originale. Il file caricato contiene ' + tabs.length + ' fogli.');
+    const rels = relationships(files, bookPath);
+    const sheetPath = related(rels, bookPath, 'worksheet', tabs[0].getAttributeNS(REL, 'id'));
+    const sheet = parse(files[sheetPath], 'foglio di origine').documentElement;
+    if (sheet.namespaceURI !== NS || sheet.localName !== 'worksheet') throw new Error('Foglio Excel non supportato.');
+    const sheetRels = relationships(files, sheetPath);
+    if (sheetRels && children(sheetRels, 'Relationship').some(r => /\/(?:comments|threadedComment)$/i.test(r.getAttribute('Type')))) {
+      throw new Error('Il foglio contiene commenti Excel allegati alle celle. Questa versione supporta le note scritte nelle celle del Canvas.');
+    }
+    const name = tabs[0].getAttribute('name');
+    const styles = files[related(rels, bookPath, 'styles')];
+    const strings = files[related(rels, bookPath, 'sharedStrings')];
+    const date1904 = child(book, 'workbookPr')?.getAttribute('date1904');
+    return {sheet, name, styles, strings, date1904};
+  }
+
+  function readValues(bytes, source, data, dimensions, anomalies) {
+    const book = root.XLSX.read(bytes, {type: 'array', cellFormula: false, cellDates: false, sheetStubs: true});
+    const sheet = book.Sheets[source.name];
+    const rows = new Array(dimensions.rows);
+    for (const [rowNumber, {cells}] of data) {
+      const row = [];
+      for (const [column, raw] of cells) {
+        const cell = sheet[address(column, rowNumber)];
+        if (!hasValue(raw) || !cell) continue;
+        row[column - 1] = (column === 3 || column === 18) && cell.t === 'n' && /^0\d+$/.test(cell.w)
+          ? cell.w : cell.v;
+      }
+      if (row[1] === 'I' && (row[17] === '' || row[17] == null) && row[2] != null) {
+        anomalies.push('R' + rowNumber + ': EAN vuoto nella riga articolo del file madre.');
+      }
+      rows[rowNumber - 1] = row;
+    }
+    return rows;
+  }
+
+  function convert(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    if (!bytes.length || bytes.length > LIMIT || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+      throw new Error('Scegli un file Canvas .xlsx valido, fino a 30 MB.');
+    }
+    const source = openSource(bytes);
+    const dimensions = bounds(source.sheet);
+    const data = inputCells(source.sheet, dimensions);
+    if (dimensions.cols < ORDER.length || dimensions.cols > 16384 || dimensions.rows > 1048576) {
+      throw new Error('L’area usata non corrisponde al formato Canvas con colonne A–R.');
+    }
+    if (!data.size) throw new Error('Il Canvas originale è vuoto.');
+    const anomalies = [];
+    if (child(source.sheet, 'mergeCells')) anomalies.push('Le unioni visive sono state rimosse per spostare le colonne. I valori sono stati conservati.');
+    const values = readValues(bytes, source, data, dimensions, anomalies);
+    const gifts = root.CanvasGifts.analyze([{name: source.name, rows: values}]);
+    const book = root.XLSX.utils.book_new();
+    root.XLSX.utils.book_append_sheet(book, root.XLSX.utils.aoa_to_sheet([['Canvas']]), 'CANVAS');
+    root.XLSX.utils.book_append_sheet(book, root.XLSX.utils.aoa_to_sheet(gifts), 'OMAGGI');
+    const out = root.fflate.unzipSync(new Uint8Array(root.XLSX.write(book, {type: 'array', bookType: 'xlsx'})));
+    const stylesDoc = parse(source.styles || out['xl/styles.xml'], 'stili Excel');
+    const styles = styleFactory(stylesDoc);
+    const canvas = makeCanvas(source.sheet, data, dimensions, values, styles, anomalies);
+    if (!canvas.count) throw new Error('Il Canvas originale non contiene valori.');
+    out['xl/worksheets/sheet1.xml'] = canvas.bytes;
+    out['xl/worksheets/sheet2.xml'] = giftStyles(out['xl/worksheets/sheet2.xml'], styles);
+    out['xl/styles.xml'] = write(stylesDoc);
+    if (source.strings) addSharedStrings(out, source.strings);
+    const workbook = parse(out['xl/workbook.xml'], 'cartella di lavoro generata');
+    const workbookProps = child(workbook.documentElement, 'workbookPr');
+    if (source.date1904 != null) workbookProps.setAttribute('date1904', source.date1904);
+    if (!child(workbook.documentElement, 'bookViews')) {
+      const views = add(workbook.documentElement, 'bookViews');
+      workbook.documentElement.insertBefore(views, child(workbook.documentElement, 'sheets'));
+      add(views, 'workbookView', {activeTab: 0});
+    }
+    out['xl/workbook.xml'] = write(workbook);
+    return {
+      bytes: root.fflate.zipSync(out, {level: 6}),
+      stats: {sourceSheets: 1, sourceRows: dimensions.rows, sourceCells: canvas.count,
+        giftRows: gifts.slice(1).filter(row => row.length > 1).length},
+      anomalies: anomalies.map(message => source.name + ' · ' + message)
+    };
+  }
+
+  root.CanvasConverter = Object.freeze({convert});
+})(typeof window !== 'undefined' ? window : globalThis);
