@@ -199,7 +199,7 @@ h1{font-size:clamp(36px,4.5vw,56px);font-weight:650;line-height:1.08;letter-spac
     <div class="intro">
       <div>
         <h1>Converti il Canvas</h1>
-        <p class="intro-copy">Carica il Canvas originale per ottenere <strong>New.xlsx</strong>, con i dati completi e un foglio dedicato agli omaggi.</p>
+        <p class="intro-copy">Carica il Canvas originale per ottenere <strong>New.xlsx</strong>, nel formato New Grieco con un foglio dedicato agli omaggi.</p>
       </div>
       <div class="privacy-note"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="m12 3 8 3v6c0 5-8 9-8 9S4 17 4 12V6l8-3Z" stroke="currentColor" stroke-width="1.5"/><path d="m8.5 12 2.3 2.3 4.7-4.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg><div><strong>I file restano sul tuo computer</strong><p>La conversione avviene nel browser.</p></div></div>
     </div>
@@ -227,7 +227,7 @@ h1{font-size:clamp(36px,4.5vw,56px);font-weight:650;line-height:1.08;letter-spac
       <aside class="model-card card" aria-labelledby="modelTitle">
         <h2 id="modelTitle">Dentro New.xlsx</h2>
         <dl class="sheet-list">
-          <div><dt>CANVAS</dt><dd>Righe nell’ordine originale, con tutte le colonne e i valori del file di partenza.</dd></div>
+          <div><dt>CANVAS</dt><dd>Layout New Grieco A–M con le righe nell’ordine originale.</dd></div>
           <div><dt>OMAGGI</dt><dd>Condizioni rilevate, riferimenti alle righe originali e abbinamenti da verificare.</dd></div>
         </dl>
       </aside>
@@ -238,7 +238,7 @@ h1{font-size:clamp(36px,4.5vw,56px);font-weight:650;line-height:1.08;letter-spac
       <div class="stats-grid">
         <div class="stat"><span>Fogli originali</span><strong id="sourceSheets">—</strong></div>
         <div class="stat"><span>Righe originali</span><strong id="sourceRows">—</strong></div>
-        <div class="stat"><span>Celle verificate</span><strong id="sourceCells">—</strong></div>
+        <div class="stat"><span>Valori riportati</span><strong id="sourceCells">—</strong></div>
         <div class="stat"><span>Voci in OMAGGI</span><strong id="giftRows">—</strong></div>
       </div>
       <details id="warningsBox" class="message warning" hidden>
@@ -535,14 +535,14 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
 
   const NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
   const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-  // A–M follow New Grieco. Null marks positions with no equivalent in the source.
-  const ORDER = [4, 18, 3, null, 5, 7, null, 15, null, null, null, 6, null, 16, 17, 1, 2, 8, 9, 10, 11, 12, 13, 14];
-  const SOURCE_COLS = 18;
-  const EXTRA_COLS = ORDER.length - SOURCE_COLS;
-  const REFERENCE_COLS = 13;
+  // New Grieco's A–M layout, with labels for the values actually copied.
+  const ORDER = [4, 18, 3, null, 5, 7, 13, 15, 16, 17, null, 6, null];
+  const HEADERS = [null, null, null, null, null, null, null, 'PREZZO ORIG.', 'SCONTO', 'IVA', 'CxS', 'CxB', 'TOTALE'];
   const WIDTHS = [2.7109375, 16, 6.5703125, 4.28515625, 4.7109375, 47.7109375, 10.7109375,
-    9.28515625, 9.28515625, 9.28515625, 5, 5, 9.28515625, 18, 10, 56, 9, 24, 24, 40, 35, 24, 35, 29];
+    13, 9.28515625, 9.28515625, 5, 5, 9.28515625];
+  const SOURCE_COLS = 18;
   const ROW_HEIGHT = 12.75;
+  const DETAILS = [8, 9, 10, 11, 12, 14];
   const LIMIT = 30 * 1024 * 1024;
   const XML_LIMIT = 128 * 1024 * 1024;
   const decoder = new TextDecoder();
@@ -666,12 +666,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       return [index, node];
     }
 
-    function font(color, size, bold) {
+    function font(color, size, bold, name = 'Calibri') {
       const [id, node] = append(fonts, 'font');
       if (bold) add(node, 'b');
       add(node, 'sz', {val: size});
       add(node, 'color', color ? {rgb: 'FF' + color} : {auto: 1});
-      add(node, 'name', {val: 'Calibri'});
+      add(node, 'name', {val: name});
       add(node, 'family', {val: 2});
       return id;
     }
@@ -694,6 +694,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       marker: font('FF0000', 9, true),
       variance: font('008000', 9, true),
       heading: font('FF0000', 13, true),
+      headerBlank: font('FF0000', 13, true, 'Aptos Narrow'),
+      headerPrice: font('3366FF', 9, true),
+      headerDiscount: font(null, 9, true),
+      headerVat: font('008000', 9, true),
+      headerStock: font('000080', 9, true),
+      headerAvailability: font('003366', 9, true),
+      headerTotal: font('FF0000', 9, true),
       giftsBody: font('203046', 10, false),
       giftsHeader: font('FFFFFF', 10, true)
     };
@@ -724,6 +731,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       heading: {border: section, fill: white, align: 'left'},
       section: {font: 'text', border: section, fill: white},
       marker: {fill: white, align: 'right'},
+      headerBlank: {fill: white},
+      headerPrice: {fill: white},
+      headerDiscount: {fill: white},
+      headerVat: {fill: white},
+      headerStock: {fill: white},
+      headerAvailability: {fill: white},
+      headerTotal: {fill: white},
       total: {font: 'text', fill: white},
       text: {align: 'left'},
       giftsHeader: {border: giftsGrid, fill: giftsBlue, align: 'general'},
@@ -790,22 +804,15 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     }
   }
 
-  const COLUMN_STYLES = {
-    3: 'code', 4: 'heading', 5: 'quantity', 6: 'quantity', 7: 'description',
-    15: 'price', 16: 'discount', 17: 'discount', 18: 'ean'
-  };
-  const EMPTY_STYLES = {4: 'entry', 7: 'marker', 9: 'discount', 10: 'variance', 11: 'quantity', 13: 'total'};
+  const COLUMN_STYLES = ['heading', 'ean', 'code', 'entry', 'quantity', 'description',
+    'marker', 'price', 'discount', 'discount', 'quantity', 'quantity', 'total'];
+  const HEADER_STYLES = ['headerBlank', 'headerBlank', 'headerBlank', 'headerBlank', 'headerBlank', 'headerBlank',
+    'headerBlank', 'headerPrice', 'headerDiscount', 'headerVat', 'headerStock', 'headerAvailability', 'headerTotal'];
 
-  function kindFor(column, outputCol, heading, promotion) {
-    if (heading && column === 10) return 'heading';
-    if (heading && outputCol <= REFERENCE_COLS && outputCol !== 1) return 'section';
-    if (column === null) return EMPTY_STYLES[outputCol];
-    if (promotion && [7, 10].includes(column)) return 'promotion';
-    return COLUMN_STYLES[column] ?? 'text';
-  }
-
-  function sourceColumn(outputCol) {
-    return outputCol <= ORDER.length ? ORDER[outputCol - 1] : outputCol - EXTRA_COLS;
+  function kindFor(outputCol, heading, promotion) {
+    if (heading && outputCol > 1 && outputCol !== 6 && outputCol !== 7) return 'section';
+    if (promotion && outputCol === 6) return 'promotion';
+    return COLUMN_STYLES[outputCol - 1];
   }
 
   function rawValue(cell) {
@@ -813,32 +820,32 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       .filter(el => el.localName !== 'f').map(el => serializer.serializeToString(el)).join('');
   }
 
-  function verify(sourceRows, dest, columns, dimensions, expected) {
-    const outputDims = bounds(dest);
-    const outputRows = inputCells(dest, outputDims);
-    if (outputRows.size !== sourceRows.size || outputDims.rows !== dimensions.rows ||
-        outputDims.cols !== dimensions.cols + EXTRA_COLS) {
+  function inlineText(parent, ref, style, text) {
+    if (text.length > 32767) throw new Error('Il testo in ' + ref + ' supera il limite Excel di 32.767 caratteri.');
+    const node = add(add(add(parent, 'c', {r: ref, s: style, t: 'inlineStr'}), 'is'), 't');
+    node.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
+    const escape = character => '_x' + character.charCodeAt(0).toString(16).padStart(4, '0') + '_';
+    node.textContent = text.replace(/_(?=x[0-9a-f]{4}_)/gi, escape)
+      .replace(/[\u0000-\u0008\u000B-\u001F\uFFFE\uFFFF]/g, escape);
+  }
+
+  function verify(canvas, dimensions, expected) {
+    const outputDims = bounds(canvas);
+    const outputRows = inputCells(canvas, outputDims);
+    if (outputRows.size !== expected.size || outputDims.rows !== dimensions.rows + 1 ||
+        outputDims.cols !== ORDER.length) {
       throw new Error('Controllo di integrità: è cambiata l’area del Canvas.');
     }
-    let count = 0;
-    for (const [rowNumber, cells] of sourceRows) {
-      const output = outputRows.get(rowNumber);
-      if (!output) throw new Error('Controllo di integrità: riga ' + rowNumber + '.');
-      for (const [column, moved] of output) {
-        const originalColumn = sourceColumn(column);
-        if (!cells.has(originalColumn) && (moved.children.length || moved.hasAttribute('t'))) {
-          throw new Error('Controllo di integrità: valore aggiunto in ' + address(column, rowNumber) + '.');
-        }
-      }
-      for (const [column, source] of cells) {
-        const moved = output.get(columns[column] ?? column + EXTRA_COLS);
-        if (!moved || rawValue(source) !== rawValue(moved)) {
+    for (const [rowNumber, row] of expected) {
+      const actual = outputRows.get(rowNumber);
+      if (!actual || actual.size !== row.size) throw new Error('Controllo di integrità: riga ' + rowNumber + '.');
+      for (const [column, value] of row) {
+        const cell = actual.get(column);
+        if (!cell || rawValue(cell) !== value) {
           throw new Error('Controllo di integrità: cella ' + address(column, rowNumber) + '.');
         }
-        if (hasValue(moved)) count++;
       }
     }
-    if (count !== expected) throw new Error('Controllo di integrità: numero di valori diverso.');
   }
 
   function wrappedLines(value, width) {
@@ -847,87 +854,116 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       total + Math.max(1, Math.ceil(line.length / (width * 0.9))), 0);
   }
 
-  function makeCanvas(source, data, dimensions, values, styles, anomalies) {
+  function project(cells) {
+    const primary = ORDER.slice();
+    if (!hasValue(cells.get(5))) {
+      primary[4] = [9, 8].find(column => {
+        const cell = cells.get(column);
+        return hasValue(cell) && [null, 'n'].includes(cell.getAttribute('t'));
+      }) ?? 5;
+    }
+    const details = [7, ...DETAILS, ...Array.from(cells.keys()).filter(col => col > SOURCE_COLS).sort((a, b) => a - b)];
+    return primary.map((column, i) => i === 5
+      ? details.filter(detail => detail !== primary[4] && hasValue(cells.get(detail)))
+      : hasValue(cells.get(column)) ? [column] : []);
+  }
+
+  function valueText(cell, decoded) {
+    if (!['s', 'str', 'inlineStr'].includes(cell.getAttribute('t'))) return firstText(cell, 'v') ?? '';
+    return decoded ?? '';
+  }
+
+  function checkCell(cell, originalRef, anomalies) {
+    const type = cell.getAttribute('t');
+    const formula = child(cell, 'f');
+    if (formula && (!hasValue(cell) || (firstText(cell, 'v') === '' && type !== 'str'))) {
+      throw new Error('La formula in ' + originalRef + ' non ha un risultato salvato. Apri e salva il Canvas in Excel prima di riprovare.');
+    }
+    if (formula) anomalies.push(originalRef + ': copiato il risultato salvato della formula.');
+    if (type === 'e') anomalies.push(originalRef + ': errore Excel già presente nell’originale, copiato invariato.');
+    if (/^[CR]\d+$/.test(originalRef) && [null, 'n'].includes(type) &&
+        Math.abs(Number(firstText(cell, 'v'))) >= 1e15) {
+      anomalies.push(originalRef + ': identificativo numerico di almeno 16 cifre, verifica la precisione nel file madre.');
+    }
+    if (cell.hasAttribute('vm') || cell.hasAttribute('cm')) {
+      throw new Error('La cella ' + originalRef + ' usa un tipo di dato Excel avanzato non supportato.');
+    }
+  }
+
+  function makeCanvas(data, dimensions, values, styles, anomalies) {
     const doc = document.implementation.createDocument(NS, 'worksheet');
     const sheet = doc.documentElement;
-    add(sheet, 'dimension', {ref: 'A1:' + address(dimensions.cols + EXTRA_COLS, dimensions.rows)});
-    const format = add(sheet, 'sheetFormatPr', {defaultRowHeight: ROW_HEIGHT});
-    if (child(source, 'sheetFormatPr')?.hasAttribute('defaultColWidth')) {
-      format.setAttribute('defaultColWidth', child(source, 'sheetFormatPr').getAttribute('defaultColWidth'));
-    }
+    add(sheet, 'dimension', {ref: 'A1:M' + (dimensions.rows + 1)});
+    add(sheet, 'sheetFormatPr', {defaultRowHeight: ROW_HEIGHT});
     const sheetData = add(sheet, 'sheetData');
     view(sheet);
-    const widths = [...WIDTHS, ...Array(dimensions.cols - SOURCE_COLS).fill(24)];
+    const widths = WIDTHS.slice();
     for (const row of values) {
       if (!row) continue;
       const code = row[2];
       if (code != null) widths[2] = Math.max(widths[2], Math.min(24, String(code).length + 0.5));
-      const price = row[14];
-      if (typeof price === 'number' && Number.isFinite(price)) {
-        widths[7] = Math.max(widths[7], String(Number(price.toPrecision(15))).length + 1);
+      for (const [src, dest] of [[14, 7], [15, 8], [16, 9]]) {
+        const number = row[src];
+        if (typeof number === 'number' && Number.isFinite(number)) {
+          widths[dest] = Math.max(widths[dest], String(Number(number.toPrecision(15))).length + (src === 15 ? 2 : 1));
+        }
       }
     }
     setColumns(sheet, widths);
-    const columns = [];
-    ORDER.forEach((column, i) => {
-      if (column !== null) columns[column] = i + 1;
-    });
 
+    const header = add(sheetData, 'row', {r: 1, ht: ROW_HEIGHT, customHeight: 1});
+    HEADERS.forEach((text, i) => {
+      const ref = address(i + 1, 1);
+      const style = styles(HEADER_STYLES[i]);
+      if (text === null) add(header, 'c', {r: ref, s: style});
+      else inlineText(header, ref, style, text);
+    });
+    const expected = new Map([[1, new Map(children(header, 'c').map((cell, index) => [index + 1, rawValue(cell)]))]]);
     let count = 0;
     for (const [rowNumber, cells] of data) {
-      const rowOut = add(sheetData, 'row', {r: rowNumber});
+      const rowOut = add(sheetData, 'row', {r: rowNumber + 1, customHeight: 1});
       const rowValues = values[rowNumber - 1];
       const heading = !hasValue(cells.get(3)) && (hasValue(cells.get(4)) || /^\s*premi\s*$/i.test(rowValues?.[9] ?? ''));
       const promotion = /^\s*(?:acquistando\b|per\s+ogni\b|in\s+omaggio\b|\+)/i.test(rowValues?.[6] ?? '');
-      let height = ROW_HEIGHT;
-      rowOut.setAttribute('customHeight', 1);
-      const styledCells = new Map(Array.from(cells, ([column, cell]) => [columns[column] ?? column + EXTRA_COLS, cell]));
-      if (Array.from(cells.values()).some(hasValue)) {
-        for (let column = 1; column <= REFERENCE_COLS; column++) {
-          if (!styledCells.has(column)) styledCells.set(column, null);
-        }
+      const projection = project(cells);
+      for (const [column, cell] of cells) {
+        if (column > 2) checkCell(cell, address(column, rowNumber), anomalies);
       }
-      const ordered = Array.from(styledCells).sort(([a], [b]) => a - b);
-      for (const [outputCol, cell] of ordered) {
-        const column = sourceColumn(outputCol);
-        const kind = kindFor(column, outputCol, heading, promotion);
-        if (!cell) {
-          add(rowOut, 'c', {r: address(outputCol, rowNumber), s: styles(kind)});
-          continue;
+      const any = projection.some(columns => columns.length);
+      const rowExpected = new Map();
+      expected.set(rowNumber + 1, rowExpected);
+      let height = ROW_HEIGHT;
+      for (const [index, columns] of projection.entries()) {
+        const outputCol = index + 1;
+        const ref = address(outputCol, rowNumber + 1);
+        const kind = kindFor(outputCol, heading, promotion);
+        const column = columns[0];
+        const cell = cells.get(column);
+        const multi = columns.length > 1;
+        const value = multi
+          ? columns.map(c => valueText(cells.get(c), rowValues?.[c - 1])).join('\n')
+          : rowValues?.[column - 1];
+        const lines = outputCol === 1 && heading ? 1 : wrappedLines(value, widths[index]);
+        if (lines > 1) height = Math.max(height, (heading ? 18 : 14) * lines + 3);
+        const style = styles(kind, multi ? null : cell, column, lines > 1);
+        if (multi) {
+          inlineText(rowOut, ref, style, value);
+        } else if (cell) {
+          const dest = doc.importNode(cell, true);
+          dest.setAttribute('r', ref);
+          dest.setAttribute('s', style);
+          child(dest, 'f')?.remove();
+          rowOut.appendChild(dest);
+        } else if (any) {
+          add(rowOut, 'c', {r: ref, s: style});
         }
-        const originalRef = address(column, rowNumber);
-        const type = cell.getAttribute('t');
-        const formula = child(cell, 'f');
-        if (formula && !hasValue(cell)) {
-          throw new Error('La formula in ' + originalRef + ' non ha un risultato salvato. Apri e salva il Canvas in Excel prima di riprovare.');
-        }
-        if (formula && firstText(cell, 'v') === '' && type !== 'str') {
-          throw new Error('La formula in ' + originalRef + ' non ha un risultato salvato.');
-        }
-        if (formula) anomalies.push(originalRef + ': copiato il risultato salvato della formula.');
-        if (type === 'e') anomalies.push(originalRef + ': errore Excel già presente nell’originale, copiato invariato.');
-        if ([3, 18].includes(column) && (type === 'n' || type === null) && hasValue(cell) &&
-            Math.abs(Number(firstText(cell, 'v'))) >= 1e15) {
-          anomalies.push(originalRef + ': identificativo numerico di almeno 16 cifre, verifica la precisione nel file madre.');
-        }
-        if (cell.hasAttribute('vm') || cell.hasAttribute('cm')) {
-          throw new Error('La cella ' + originalRef + ' usa un tipo di dato Excel avanzato non supportato.');
-        }
-        const dest = doc.importNode(cell, true);
-        // Section titles flow into the empty cells to the right, as in New Grieco.
-        const lines = outputCol === 1 && heading ? 1 : wrappedLines(rowValues?.[column - 1], widths[outputCol - 1]);
-        const wrap = lines > 1;
-        if (wrap) height = Math.max(height, (heading ? 18 : 14) * lines + 3);
-        dest.setAttribute('r', address(outputCol, rowNumber));
-        dest.setAttribute('s', styles(kind, cell, column, wrap));
-        child(dest, 'f')?.remove();
-        rowOut.appendChild(dest);
-        if (hasValue(cell)) count++;
+        count += columns.length;
+        if (cell || any) rowExpected.set(outputCol, multi || !cell ? rawValue(rowOut.lastElementChild) : rawValue(cell));
       }
       rowOut.setAttribute('ht', Math.min(409, height));
     }
     const bytes = write(doc);
-    verify(data, parse(bytes, 'CANVAS').documentElement, columns, dimensions, count);
+    verify(parse(bytes, 'CANVAS').documentElement, dimensions, expected);
     return {bytes, count};
   }
 
@@ -1023,12 +1059,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const source = openSource(bytes);
     const dimensions = bounds(source.sheet);
     const data = inputCells(source.sheet, dimensions);
-    if (dimensions.cols < SOURCE_COLS || dimensions.cols + EXTRA_COLS > 16384 || dimensions.rows > 1048576) {
+    if (dimensions.cols < SOURCE_COLS || dimensions.cols > 16384 || dimensions.rows >= 1048576) {
       throw new Error('L’area usata non corrisponde al formato Canvas con colonne A–R.');
     }
     if (!data.size) throw new Error('Il Canvas originale è vuoto.');
     const anomalies = [];
-    if (child(source.sheet, 'mergeCells')) anomalies.push('Le unioni visive sono state rimosse per spostare le colonne. I valori sono stati conservati.');
+    if (child(source.sheet, 'mergeCells')) anomalies.push('Le unioni visive dell’originale sono state rimosse per il layout A–M.');
     const values = readValues(bytes, source, data, dimensions, anomalies);
     const gifts = root.CanvasGifts.analyze([{name: source.name, rows: values}]);
     const book = root.XLSX.utils.book_new();
@@ -1037,7 +1073,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const out = root.fflate.unzipSync(new Uint8Array(root.XLSX.write(book, {type: 'array', bookType: 'xlsx'})));
     const stylesDoc = parse(source.styles || out['xl/styles.xml'], 'stili Excel');
     const styles = styleFactory(stylesDoc);
-    const canvas = makeCanvas(source.sheet, data, dimensions, values, styles, anomalies);
+    const canvas = makeCanvas(data, dimensions, values, styles, anomalies);
     if (!canvas.count) throw new Error('Il Canvas originale non contiene valori.');
     out['xl/worksheets/sheet1.xml'] = canvas.bytes;
     out['xl/worksheets/sheet2.xml'] = giftStyles(out['xl/worksheets/sheet2.xml'], styles);

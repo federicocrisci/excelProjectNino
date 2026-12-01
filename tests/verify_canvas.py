@@ -5,8 +5,6 @@ Usage: python tests/verify_canvas.py Canvas-originale.xlsx New.xlsx
 """
 
 import argparse
-from decimal import Decimal
-from itertools import product
 import posixpath
 import re
 from xml.etree import ElementTree as ET
@@ -16,8 +14,9 @@ from zipfile import ZipFile
 SHEET_NS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
 DOC_REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 PKG_REL_NS = 'http://schemas.openxmlformats.org/package/2006/relationships'
-ORDER = 'DRC-EG-O---F-PQABHIJKLMN'
-EXTRA_COLUMNS = len(ORDER) - 18
+ORDER = 'DRC-EGMOPQ-F-'
+HEADERS = (None,) * 7 + ('PREZZO ORIG.', 'SCONTO', 'IVA', 'CxS', 'CxB', 'TOTALE')
+DESCRIPTION_COLUMNS = 'GHIJKLN'
 ADDRESS = re.compile(r'^([A-Z]+)([1-9][0-9]*)$')
 ESCAPE = re.compile(r'_x([0-9a-fA-F]{4})_')
 
@@ -73,7 +72,8 @@ def cell_value(cell, shared_strings):
     if value is None or value == '':
         return None
     if cell_type == 'n':
-        return 'number', Decimal(value)
+        # Preserve the OOXML number spelling, including digits beyond Python floats.
+        return 'number', value
     if cell_type == 'b':
         return 'boolean', value in ('1', 'true')
     return cell_type, value
@@ -108,31 +108,59 @@ def workbook_values(path):
         return names, bounds, values
 
 
+def expected_row(source, row, cols):
+    def original(col):
+        return source.get((row, col))
+
+    main = [None if letter == '-' else original(column_number(letter)) for letter in ORDER]
+    quantity_column = None
+    if main[4] is None:
+        for column in (9, 8):  # Prefer I, then H, when E lacks a stored value.
+            quantity = original(column)
+            if quantity is not None and quantity[0] == 'number':
+                quantity_column = column
+                main[4] = quantity
+                break
+
+    desc_cols = [column_number(letter) for letter in DESCRIPTION_COLUMNS]
+    desc_cols.extend(range(19, cols + 1))
+    description = [original(col) for col in desc_cols if col != quantity_column and original(col) is not None]
+    if len(description) == 1:
+        main[5] = description[0]
+    elif description:
+        main[5] = 'text', '\n'.join(str(int(value)) if kind == 'boolean' else value for kind, value in description)
+    return main
+
+
 def check(original, converted):
     incoming, in_bounds, source = workbook_values(original)
     outgoing, out_bounds, result = workbook_values(converted)
     if len(incoming) != 1 or outgoing != ['CANVAS', 'OMAGGI']:
         raise ValueError(f'Fogli inattesi: {incoming!r} → {outgoing!r}')
     rows, cols = in_bounds
-    if out_bounds != (rows, cols + EXTRA_COLUMNS):
+    if out_bounds != (rows + 1, len(ORDER)):
         raise ValueError(f'Dimensioni inattese: {in_bounds} → {out_bounds}')
-    if len(source) != len(result):
-        raise ValueError(f'Numero di celle con valore diverso: {len(source)} → {len(result)}')
     if (any(row > rows or col > cols for row, col in source) or
-            any(row > rows or col > out_bounds[1] for row, col in result)):
+            any(row > out_bounds[0] or col > out_bounds[1] for row, col in result)):
         raise ValueError('Celle con valori fuori dalle dimensioni dichiarate.')
-    order = [None if letter == '-' else column_number(letter) for letter in ORDER]
-    for row, new_col in product(range(1, rows + 1), range(1, out_bounds[1] + 1)):
-        old_col = order[new_col - 1] if new_col <= len(order) else new_col - EXTRA_COLUMNS
-        received = result.get((row, new_col))
-        if old_col is None:
-            if received is not None:
-                raise ValueError(f'{cell_name(row, new_col)}: attesa cella aggiuntiva vuota.')
-            continue
-        expected = source.get((row, old_col))
-        if expected != received:
-            raise ValueError(f'{cell_name(row, old_col)} → {cell_name(row, new_col)}: {expected!r} != {received!r}')
-    print(f'PASS OOXML: {rows * cols:,} coordinate, {len(source):,} valori e tipi corrispondenti; numeri confrontati senza arrotondare.')
+    for col, header in enumerate(HEADERS, 1):
+        expected = None if header is None else ('text', header)
+        actual = result.get((1, col))
+        if actual != expected:
+            raise ValueError(f'Intestazione {cell_name(1, col)}: {expected!r} != {actual!r}')
+    for row in range(1, rows + 1):
+        for col, expected in enumerate(expected_row(source, row, cols), 1):
+            received = result.get((row + 1, col))
+            if expected != received:
+                raise ValueError(
+                    f'Riga madre {row} → {cell_name(row + 1, col)}: {expected!r} != {received!r}'
+                )
+    projected = sum(col > 2 for _, col in source)
+    print(
+        f'PASS OOXML: {out_bounds[0] * out_bounds[1]:,} celle di output verificate dal Canvas madre '
+        f'({rows:,} righe, {projected:,} valori inclusi e {len(source) - projected:,} valori omessi da A/B). '
+        'Numeri confrontati senza arrotondare.'
+    )
 
 
 if __name__ == '__main__':

@@ -12,10 +12,10 @@ La conversione avviene nel browser sul tuo computer. Non servono Internet,
 installazioni, account o un server. New.html contiene le librerie necessarie.
 
 FOGLI DEL FILE SCARICATO
-CANVAS contiene tutte le righe originali, comprese quelle vuote, nello stesso
-ordine. Tutti i valori delle colonne originali sono riportati nel foglio.
-Prezzo, sconto e IVA rimangono in colonne separate. Le eventuali anomalie
-si possono leggere e copiare dal riepilogo del programma.
+CANVAS usa le colonne A–M di New Grieco e ha le intestazioni in riga 1.
+Le righe del file madre seguono nello stesso ordine, compresi omaggi, note e
+premi. Prezzo originale, sconto e IVA sono in H, I e J. Le categorie ripetute
+e la sigla tecnica del file madre non occupano colonne aggiuntive.
 
 OMAGGI elenca le condizioni individuate nel Canvas, con testo originale e
 riferimenti alle righe di origine. Quando un abbinamento o un dato resta
