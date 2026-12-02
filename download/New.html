@@ -1075,7 +1075,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       }
       rowOut.setAttribute('ht', Math.min(409, height));
     }
-    if (!data.has(dimensions.rows)) {
+    if (dimensions.rows > 0 && !data.has(dimensions.rows)) {
       const last = dimensions.rows + 1;
       const row = add(sheetData, 'row', {r: last});
       const cell = add(row, 'c', {r: address(1, last)});
@@ -1123,6 +1123,36 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     out[path] = strings;
   }
 
+  function retainSharedStrings(bytes, data, values) {
+    if (!bytes) return null;
+    const source = parse(bytes, 'testi del Canvas originale');
+    const strings = children(source.documentElement, 'si');
+    const result = document.implementation.createDocument(NS, 'sst');
+    const root = result.documentElement;
+    const mapped = new Map();
+    let count = 0;
+    for (const [rowNumber, cells] of data) {
+      for (const columns of project(cells, values[rowNumber - 1])) {
+        if (columns.length !== 1) continue;
+        const cell = cells.get(columns[0]);
+        if (cell.getAttribute('t') !== 's') continue;
+        const indexNode = child(cell, 'v');
+        const index = Number(indexNode?.textContent);
+        if (!strings[index]) throw new Error('Riferimento a un testo Excel non valido.');
+        if (!mapped.has(index)) {
+          mapped.set(index, mapped.size);
+          root.appendChild(result.importNode(strings[index], true));
+        }
+        indexNode.textContent = String(mapped.get(index));
+        count++;
+      }
+    }
+    if (!count) return null;
+    root.setAttribute('count', count);
+    root.setAttribute('uniqueCount', mapped.size);
+    return write(result);
+  }
+
   function openSource(bytes) {
     let expanded = 0;
     const files = root.fflate.unzipSync(bytes, {filter: entry => {
@@ -1162,6 +1192,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
         row[column - 1] = (column === 3 || column === 18) && cell.t === 'n' && /^0\d+$/.test(cell.w)
           ? cell.w : cell.v;
       }
+      if (row.some(value => typeof value === 'string' && /^PRODOTTI\s+ESCLUSI$/i.test(value.trim()))) {
+        rows.length = rowNumber - 1;
+        break;
+      }
       if (row[1] === 'I' && (row[17] === '' || row[17] == null) && row[2] != null) {
         anomalies.push('R' + rowNumber + ': EAN vuoto nella riga articolo del file madre.');
       }
@@ -1185,6 +1219,12 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const anomalies = [];
     if (child(source.sheet, 'mergeCells')) anomalies.push('Le unioni visive dell’originale sono state rimosse per il layout A–M.');
     const values = readValues(bytes, source, data, dimensions, anomalies);
+    const truncated = values.length < dimensions.rows;
+    if (truncated) {
+      for (const rowNumber of data.keys()) {
+        if (rowNumber > values.length) data.delete(rowNumber);
+      }
+    }
     const gifts = root.CanvasGifts.analyze([{name: source.name, rows: values}]);
     const book = root.XLSX.utils.book_new();
     root.XLSX.utils.book_append_sheet(book, root.XLSX.utils.aoa_to_sheet([['Canvas']]), 'CANVAS');
@@ -1192,12 +1232,13 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
     const out = root.fflate.unzipSync(new Uint8Array(root.XLSX.write(book, {type: 'array', bookType: 'xlsx'})));
     const stylesDoc = parse(source.styles || out['xl/styles.xml'], 'stili Excel');
     const styles = styleFactory(stylesDoc);
-    const canvas = makeCanvas(data, dimensions, values, styles, anomalies);
-    if (!canvas.count) throw new Error('Il Canvas originale non contiene valori.');
+    const strings = truncated ? retainSharedStrings(source.strings, data, values) : source.strings;
+    const canvas = makeCanvas(data, {...dimensions, rows: values.length}, values, styles, anomalies);
+    if (!canvas.count && !truncated) throw new Error('Il Canvas originale non contiene valori.');
     out['xl/worksheets/sheet1.xml'] = canvas.bytes;
     out['xl/worksheets/sheet2.xml'] = giftStyles(out['xl/worksheets/sheet2.xml'], styles);
     out['xl/styles.xml'] = write(stylesDoc);
-    if (source.strings) addSharedStrings(out, source.strings);
+    if (strings) addSharedStrings(out, strings);
     const workbook = parse(out['xl/workbook.xml'], 'cartella di lavoro generata');
     const workbookProps = child(workbook.documentElement, 'workbookPr');
     if (source.date1904 != null) workbookProps.setAttribute('date1904', source.date1904);

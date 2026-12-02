@@ -4,7 +4,9 @@ Scarica [New-Canvas-offline.zip](download/New-Canvas-offline.zip), estrailo e ap
 
 ## I due fogli
 
-**CANVAS** usa le 13 colonne A–M e lo stile di New Grieco, con Calibri 9 per gli EAN, Calibri 10 per gli articoli, Calibri 13 rosso per i titoli e la fascia giallo pallido in D. La riga 1 contiene le intestazioni. La riga originale n si trova alla riga n+1, anche per omaggi, duplicati, righe vuote, composizioni, note e premi.
+**CANVAS** usa le 13 colonne A–M e lo stile di New Grieco, con Calibri 9 per gli EAN, Calibri 10 per gli articoli, Calibri 13 rosso per i titoli e la fascia giallo pallido in D. La riga 1 contiene le intestazioni. La riga originale n si trova alla riga n+1, anche per omaggi, duplicati, righe vuote, composizioni e note.
+
+Se il file madre contiene l’intestazione `PRODOTTI ESCLUSI`, il programma esporta le righe che la precedono. Il taglio comprende l’intestazione e tutto il seguito, e si applica anche alle righe analizzate per il foglio OMAGGI.
 
 | Colonna CANVAS | A | B | C | D | E | F | G | H | I | J | K | L | M |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

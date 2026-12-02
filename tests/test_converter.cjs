@@ -74,7 +74,12 @@ function compareCanvas(original, result) {
   const sourceRange = XLSX.utils.decode_range(incoming['!ref']);
   const outputRange = XLSX.utils.decode_range(outgoing['!ref']);
   assert.deepEqual(outputRange.s, { r: 0, c: 0 });
-  assert.equal(outputRange.e.r, sourceRange.e.r + 1, 'source order with one header row');
+  const markerRows = Object.entries(incoming).filter(([address, cell]) =>
+    /^[A-Z]+[0-9]+$/.test(address) && cell.t === 's' &&
+    cell.v.replace(/\s+/g, ' ').trim().toUpperCase() === 'PRODOTTI ESCLUSI'
+  ).map(([address]) => XLSX.utils.decode_cell(address).r);
+  const retainedRows = Math.min(sourceRange.e.r + 1, ...markerRows);
+  assert.equal(outputRange.e.r, retainedRows, 'retained source order with one header row');
   assert.equal(outputRange.e.c + 1, ORDER.length, 'only columns A:M');
   for (const [col, label] of HEADERS.entries()) {
     const address = XLSX.utils.encode_cell({ r: 0, c: col });
@@ -89,10 +94,11 @@ function compareCanvas(original, result) {
       const address = XLSX.utils.encode_cell({ r: row, c: col });
       if (typedValue(incoming[address]) !== null) {
         populated++;
-        if (col >= 2 && col !== 15) projected++; // A/B and ordinary discounts are outside the projection.
+        if (row < retainedRows && col >= 2 && col !== 15) projected++; // A/B and ordinary discounts are outside the projection.
       }
       if (col >= 18) extras.push(XLSX.utils.encode_col(col));
     }
+    if (row >= retainedRows) continue;
     const fallback = typedValue(get('E')) === null ? ['I', 'H'].find(col => get(col)?.t === 'n' && typedValue(get(col)) !== null) : undefined;
     const description = [...'GHIJKLN', ...extras].filter(col => col !== fallback)
       .map(get).filter(cell => typedValue(cell) !== null);
@@ -123,7 +129,7 @@ function compareCanvas(original, result) {
   return { workbook, outgoing, populated, projected, coordinates: (sourceRange.e.r + 1) * (sourceRange.e.c + 1) };
 }
 
-function createFixture(formula, firstRow = 'title') {
+function createFixture(formula, firstRow = 'title', cutoff = false) {
   const rows = [];
   const put = (row, cells) => {
     rows[row - 1] = Array.from({ length: 20 });
@@ -167,6 +173,16 @@ function createFixture(formula, firstRow = 'title') {
   put(28, { B: 'I', G: 'QUANTITÀ DA I', I: 4, O: 2, P: 'TP', Q: 22 });
   put(29, { G: 'PREZZO SENZA FLAG', E: 4, O: 2, Q: 22 });
   put(30, { B: 'I', E: 0, G: 'QUANTITÀ ZERO', O: 2, P: 'TP', Q: 22 });
+  if (cutoff) {
+    put(31, { G: 'NOTA SUI PRODOTTI ESCLUSI DELLA SETTIMANA' });
+    put(32, {});
+    put(33, { T: ' \tprodotti \n esclusi  ', B: 'I', E: 4, G: 'ARTICOLO SULLA RIGA TAGLIATA', O: 2, Q: 22 });
+    const tail = 'LINEA DOPO IL TAGLIO';
+    put(34, { A: tail, D: tail });
+    put(35, { A: tail, G: 'ACQUISTANDO 3 CT TRA' });
+    put(36, { A: tail, B: 'I', C: '008888', E: 4, G: 'ARTICOLO SCARTATO', O: 2, Q: 22 });
+    put(37, { A: tail, B: 'I', C: '008889', G: 'IN OMAGGIO 1 CT DI', J: 'OMAGGIO SCARTATO', P: 'SM' });
+  }
   const sheet = XLSX.utils.aoa_to_sheet(rows);
   sheet.G8 = { t: 'e', v: 0x07 }; // #DIV/0!, a saved value in the input.
   sheet.O3.z = '0.00';
@@ -293,6 +309,26 @@ async function main() {
     await assert.rejects(() => convert(page, createFixture({ t: 'n', f: '40+2' })), /formula.*risultato salvato/i);
     console.log('PASS Formule: risultato salvato conservato e segnalato; senza risultato conversione bloccata.');
 
+    const cutoffSource = createFixture(undefined, 'title', true);
+    const cutoffResult = await convert(page, cutoffSource);
+    const cutoff = compareCanvas(cutoffSource, cutoffResult.bytes);
+    assert.equal(cutoff.outgoing['!ref'], 'A1:M33');
+    assert.equal(cutoff.outgoing.F32.v, 'NOTA SUI PRODOTTI ESCLUSI DELLA SETTIMANA');
+    for (let column = 0; column < ORDER.length; column++) {
+      assert.equal(typedValue(cutoff.outgoing[XLSX.utils.encode_cell({ r: 32, c: column })]), null);
+    }
+    assertSum(cutoff.outgoing, 33);
+    assert.equal(cutoffResult.stats.sourceRows, 37);
+    assert.equal(cutoffResult.stats.sourceCells, cutoff.projected);
+    assert.deepEqual(giftRows(cutoff.workbook), futureGifts);
+    const cutoffPackage = fflate.unzipSync(cutoffResult.bytes);
+    for (const [filename, contents] of Object.entries(cutoffPackage)) {
+      if (filename.endsWith('.xml')) {
+        assert.doesNotMatch(fflate.strFromU8(contents), /ARTICOLO SULLA RIGA TAGLIATA|LINEA DOPO IL TAGLIO|ARTICOLO SCARTATO|OMAGGIO SCARTATO|prodotti\s+esclusi/);
+      }
+    }
+    console.log('PASS PRODOTTI ESCLUSI: marcatore normalizzato, righe precedenti e buchi mantenuti, coda assente anche dalle stringhe del pacchetto.');
+
     await assert.rejects(() => convert(page, Buffer.from('invalid excel')));
     await assert.rejects(() => convert(page, newResult.bytes));
     console.log('PASS Input non valido e file già convertito rifiutati.');
@@ -308,7 +344,7 @@ async function main() {
         const { outgoing, workbook, populated, projected, coordinates } = comparison;
         assert.equal(coordinates, 123444);
         assert.equal(populated, 62561);
-        assert.equal(projected, 43595);
+        assert.equal(projected, 43412);
         assert.equal(generated.stats.sourceSheets, 1);
         assert.equal(generated.stats.sourceRows, 6858);
         assert.equal(generated.stats.giftRows, 11);
@@ -318,10 +354,13 @@ async function main() {
         assert.equal(outgoing.F502.v, 'DENT. SENSODYNE 80+20ML FRESH CLEAN');
         assert.equal(outgoing.F3749.v, 'ACQUISTANDO 20 CT TRA');
         assert.equal(outgoing.F3782.v, 'IN OMAGGIO 1 CT DI\nPHON PROFESSIONALE 2200w');
-        assert.equal(outgoing.F6846.v, 'PREMI');
-        assert.equal(outgoing.F6858.v, 'TOVAGLIOLI ROLLOBELLO MAXISCORTA X 150\n1,5€/CT');
-        assert.equal(outgoing.F6857.v, 'BOBINA ROLLOBELLO MILLEUSI 2PZ 1700\n1,5€/CT');
-        assert.equal(typedValue(outgoing.J6858), null);
+        assert.equal(outgoing.C6786.v, 26718);
+        assert.equal(outgoing.F6786.v, 'WINNIS TABS X 24 LAVASTOVIGLIE LEMO');
+        for (const row of [6787, 6788]) {
+          for (let col = 0; col < ORDER.length; col++) {
+            assert.equal(typedValue(outgoing[XLSX.utils.encode_cell({ r: row - 1, c: col })]), null);
+          }
+        }
         assert.deepEqual(typedValue(outgoing.H3), ['n', 3.25]);
         assert.deepEqual(typedValue(outgoing.I3), ['n', 3.96]);
         assert.equal(typedValue(outgoing.J3), null);
@@ -329,14 +368,13 @@ async function main() {
         assert.deepEqual(typedValue(outgoing.I2852), ['n', 1.71], 'half-cent normalized to Excel precision before rounding');
         assert.deepEqual(typedValue(outgoing.I2853), ['n', 1.09]);
         assert.equal(typedValue(outgoing.I3782), null);
-        assert.equal(typedValue(outgoing.I6858), null);
-        assert.equal(outgoing['!ref'], 'A1:M6859');
-        assertSum(outgoing, 6859);
+        assert.equal(outgoing['!ref'], 'A1:M6788');
+        assertSum(outgoing, 6788);
         assertLineTotal(outgoing, 3, '3.25');
         assertLineTotal(outgoing, 2852, '1.40');
         assert.equal(typedValue(outgoing.M3782), null);
-        assert.equal(typedValue(outgoing.M6858), null);
-        assert.equal(typedValue(outgoing.M6859), null);
+        assert.equal(typedValue(outgoing.M6787), null);
+        assert.equal(typedValue(outgoing.M6788), null);
         const gifts = giftRows(workbook);
         assert.equal(gifts.length, 11);
         const elvive = gifts.find(row => row[0].startsWith('ELVIVE'));
@@ -348,7 +386,7 @@ async function main() {
         assert.ok(venus && /\(1\+1\)/.test(venus[1]));
         assert.match(venus[12], /Da verificare/i);
         assert.equal(gifts.filter(row => row[0].includes('SCOTTONELLE')).length, 2);
-        console.log('PASS Canvas 49: duplicati, composizione, nota Elvive, omaggio, PREMI e righe finali; 11 record omaggi.');
+        console.log('PASS Canvas 49: duplicati, composizione, nota Elvive, omaggio, ultimo articolo WINNIS e due righe vuote prima del marcatore; 11 record omaggi.');
       }
       const outputPath = process.argv[3] || path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'canvas-verified-')), 'New.xlsx');
       fs.writeFileSync(outputPath, generated.bytes);

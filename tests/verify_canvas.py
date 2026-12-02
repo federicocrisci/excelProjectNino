@@ -230,10 +230,13 @@ def check(original, converted):
     outgoing, out_bounds, result, formulas = workbook_values(converted, include_formulas=True)
     if len(incoming) != 1 or outgoing != ['CANVAS', 'OMAGGI']:
         raise ValueError(f'Fogli inattesi: {incoming!r} → {outgoing!r}')
-    rows, cols = in_bounds
+    source_rows, cols = in_bounds
+    rows = min((row - 1 for (row, _), (kind, value) in source.items()
+                if kind == 'text' and ' '.join(value.split()).upper() == 'PRODOTTI ESCLUSI'),
+               default=source_rows)
     if out_bounds != (rows + 1, len(ORDER)):
         raise ValueError(f'Dimensioni inattese: {in_bounds} → {out_bounds}')
-    if (any(row > rows or col > cols for row, col in source) or
+    if (any(row > source_rows or col > cols for row, col in source) or
             any(row > out_bounds[0] or col > out_bounds[1] for row, col in (*result, *formulas))):
         raise ValueError('Celle con valori fuori dalle dimensioni dichiarate.')
     for col, header in enumerate(HEADERS, 1):
@@ -245,6 +248,12 @@ def check(original, converted):
         calc = ET.fromstring(workbook.read('xl/workbook.xml')).find(tag('calcPr'))
         if calc is None or calc.get('calcMode') != 'auto' or calc.get('fullCalcOnLoad') not in ('true', '1'):
             raise ValueError('Ricalcolo automatico delle formule non impostato.')
+        if rows != source_rows and 'xl/sharedStrings.xml' in workbook.namelist():
+            strings = ET.fromstring(workbook.read('xl/sharedStrings.xml'))
+            retained_text = {v for (row, _), (kind, v) in source.items() if row <= rows and kind == 'text'}
+            tail_only = {v for (row, _), (kind, v) in source.items() if row > rows and kind == 'text'} - retained_text
+            if any(text(entry) in tail_only for entry in strings.findall(tag('si'))):
+                raise ValueError('La tabella delle stringhe contiene ancora valori esclusivi della coda.')
     gross_prices = 0
     row_totals = 0
     overall_totals = 0
@@ -274,10 +283,12 @@ def check(original, converted):
                 raise ValueError(
                     f'Riga madre {row} → {cell_name(row + 1, col)}: {expected!r} != {received!r}'
                 )
-    projected = sum(col > 2 and col != 16 for _, col in source) + p_notes
+    retained_values = sum(row <= rows for row, _ in source)
+    projected = sum(row <= rows and col > 2 and col != 16 for row, col in source) + p_notes
     print(
         f'PASS OOXML: {out_bounds[0] * out_bounds[1]:,} celle di output verificate dal Canvas madre '
-        f'({rows:,} righe, {projected:,} valori inclusi e {len(source) - projected:,} valori omessi da A/B e P). '
+        f'({rows:,} di {source_rows:,} righe originali, {projected:,} valori inclusi, '
+        f'{retained_values - projected:,} valori omessi da A/B e P, {len(source) - retained_values:,} valori della coda esclusi). '
         f'{gross_prices:,} prezzi ivati, {row_totals:,} totali di riga e {overall_totals} totale generale verificati. '
         'Dati originali verificati senza arrotondare.'
     )
